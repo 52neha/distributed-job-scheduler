@@ -10,3 +10,4 @@ ALTER TABLE jobs
 CREATE INDEX IF NOT EXISTS idx_jobs_pending_run_at
     ON jobs (run_at)
     WHERE status = 'pending';
+    
