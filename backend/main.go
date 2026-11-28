@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
+	"time"
+
+	"github.com/52neha/distributed-job-scheduler/migrations"
 )
 
 type HealthResponse struct {
@@ -56,6 +60,12 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
+
+	migrationCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := migrations.Apply(migrationCtx, db); err != nil {
+		log.Fatalf("Apply database migrations: %v", err)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler)

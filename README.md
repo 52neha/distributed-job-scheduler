@@ -23,10 +23,15 @@ Go, React, TypeScript, PostgreSQL and Redis.
 From the repository root:
 
 ```bash
+$env:DATABASE_URL="postgres://scheduler_user:local_dev_password@localhost:5432/scheduler_db?sslmode=disable"
 go run ./backend
 ```
 
 Health endpoint: http://localhost:8080/api/health
+
+Start PostgreSQL first with `docker compose up -d postgres`. The API applies
+versioned SQL files from `migrations/` at startup, including on an existing
+database volume.
 
 ## Run the Frontend
 

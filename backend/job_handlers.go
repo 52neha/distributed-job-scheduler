@@ -14,9 +14,11 @@ import (
 )
 
 type CreateJobRequest struct {
-	Name         string `json:"name"`
-	Description  string `json:"description"`
-	ScheduleType string `json:"schedule_type"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description"`
+	ScheduleType string          `json:"schedule_type"`
+	Payload      json.RawMessage `json:"payload"`
+	RunAt        *time.Time      `json:"run_at,omitempty"`
 }
 
 func createJobHandler(db *pgxpool.Pool) http.HandlerFunc {
@@ -37,7 +39,6 @@ func createJobHandler(db *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, "Invalid JSON request", http.StatusBadRequest)
 			return
 		}
-
 		if err := decoder.Decode(&struct{}{}); err != io.EOF {
 			http.Error(w, "Request must contain one JSON object", http.StatusBadRequest)
 			return
@@ -59,9 +60,16 @@ func createJobHandler(db *pgxpool.Pool) http.HandlerFunc {
 		if request.ScheduleType == "" {
 			request.ScheduleType = "one_time"
 		}
-		if request.ScheduleType != "one_time" &&
-			request.ScheduleType != "recurring" {
+		if request.ScheduleType != "one_time" && request.ScheduleType != "recurring" {
 			http.Error(w, "Invalid schedule_type", http.StatusBadRequest)
+			return
+		}
+
+		if len(request.Payload) == 0 {
+			request.Payload = json.RawMessage(`{}`)
+		}
+		if !json.Valid(request.Payload) {
+			http.Error(w, "payload must be valid JSON", http.StatusBadRequest)
 			return
 		}
 
@@ -70,30 +78,47 @@ func createJobHandler(db *pgxpool.Pool) http.HandlerFunc {
 
 		var job Job
 		err := db.QueryRow(ctx, `
-			INSERT INTO jobs (name, description, schedule_type)
-			VALUES ($1, NULLIF($2, ''), $3)
+			INSERT INTO jobs (
+				name, description, schedule_type, payload, run_at
+			)
+			VALUES ($1, NULLIF($2, ''), $3, $4::jsonb, COALESCE($5::timestamptz, NOW()))
 			RETURNING
 				id::text,
 				name,
 				COALESCE(description, ''),
 				status,
 				schedule_type,
+				payload,
+				run_at,
+				attempts,
+				max_attempts,
+				started_at,
+				finished_at,
+				last_error,
 				created_at,
 				updated_at
 		`,
 			request.Name,
 			request.Description,
 			request.ScheduleType,
+			string(request.Payload),
+			request.RunAt,
 		).Scan(
 			&job.ID,
 			&job.Name,
 			&job.Description,
 			&job.Status,
 			&job.ScheduleType,
+			&job.Payload,
+			&job.RunAt,
+			&job.Attempts,
+			&job.MaxAttempts,
+			&job.StartedAt,
+			&job.FinishedAt,
+			&job.LastError,
 			&job.CreatedAt,
 			&job.UpdatedAt,
 		)
-
 		if err != nil {
 			log.Printf("Failed to create job: %v", err)
 			http.Error(w, "Failed to create job", http.StatusInternalServerError)
@@ -126,6 +151,13 @@ func listJobsHandler(db *pgxpool.Pool) http.HandlerFunc {
 				COALESCE(description, ''),
 				status,
 				schedule_type,
+				payload,
+				run_at,
+				attempts,
+				max_attempts,
+				started_at,
+				finished_at,
+				last_error,
 				created_at,
 				updated_at
 			FROM jobs
@@ -147,6 +179,13 @@ func listJobsHandler(db *pgxpool.Pool) http.HandlerFunc {
 				&job.Description,
 				&job.Status,
 				&job.ScheduleType,
+				&job.Payload,
+				&job.RunAt,
+				&job.Attempts,
+				&job.MaxAttempts,
+				&job.StartedAt,
+				&job.FinishedAt,
+				&job.LastError,
 				&job.CreatedAt,
 				&job.UpdatedAt,
 			); err != nil {
