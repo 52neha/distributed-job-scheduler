@@ -45,6 +45,12 @@ database volume.
 Item endpoints return `404 Not Found` when the job ID does not exist. Updates
 validate names, schedule types, and JSON payloads using the job creation rules.
 
+The Go process runs a PostgreSQL-backed scheduler that claims due `one_time`
+jobs with row locking, then records them as `succeeded` or `failed`. The first
+built-in handler is a safe `log` task; its payload can include `{"type":"log",
+"message":"hello"}`. An omitted type defaults to `log`. Recurring jobs are not
+dispatched yet.
+
 ## Run the Frontend
 
 In another terminal:

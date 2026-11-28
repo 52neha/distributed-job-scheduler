@@ -67,6 +67,9 @@ func main() {
 		log.Fatalf("Apply database migrations: %v", err)
 	}
 
+	scheduler := &Scheduler{db: db}
+	go scheduler.Run(context.Background())
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler)
 	mux.HandleFunc("POST /api/v1/jobs", createJobHandler(db))
