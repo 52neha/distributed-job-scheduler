@@ -41,7 +41,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 		if r.Header.Get("Origin") == "http://localhost:5173" {
 			w.Header().Set("Access-Control-Allow-Origin", "http://localhost:5173")
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		}
 
@@ -71,6 +71,9 @@ func main() {
 	mux.HandleFunc("GET /api/health", healthHandler)
 	mux.HandleFunc("POST /api/v1/jobs", createJobHandler(db))
 	mux.HandleFunc("GET /api/v1/jobs", listJobsHandler(db))
+	mux.HandleFunc("GET /api/v1/jobs/{id}", getJobHandler(db))
+	mux.HandleFunc("PATCH /api/v1/jobs/{id}", updateJobHandler(db))
+	mux.HandleFunc("DELETE /api/v1/jobs/{id}", deleteJobHandler(db))
 
 	server := &http.Server{
 		Addr:    ":8080",

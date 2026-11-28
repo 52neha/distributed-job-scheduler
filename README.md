@@ -33,6 +33,18 @@ Start PostgreSQL first with `docker compose up -d postgres`. The API applies
 versioned SQL files from `migrations/` at startup, including on an existing
 database volume.
 
+## Job API
+
+- `POST /api/v1/jobs` creates a job.
+- `GET /api/v1/jobs` lists jobs.
+- `GET /api/v1/jobs/{id}` retrieves one job.
+- `PATCH /api/v1/jobs/{id}` updates supplied job fields (`name`, `description`,
+  `schedule_type`, `payload`, or `run_at`).
+- `DELETE /api/v1/jobs/{id}` deletes a job and returns `204 No Content`.
+
+Item endpoints return `404 Not Found` when the job ID does not exist. Updates
+validate names, schedule types, and JSON payloads using the job creation rules.
+
 ## Run the Frontend
 
 In another terminal:
