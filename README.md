@@ -6,11 +6,12 @@ Go, React, TypeScript, PostgreSQL and Redis.
 
 ## Current Features
 
-- Go HTTP API
-- Health check endpoint
-- React and TypeScript frontend
-- Frontend-to-backend connectivity
-- Basic service availability handling
+- React and TypeScript dashboard for creating, editing, listing, and deleting jobs
+- Go REST API backed by PostgreSQL
+- Interval-based recurring jobs (one minute to thirty days)
+- PostgreSQL outbox and Redis Streams dispatch
+- Concurrent worker pool with execution timeouts, retries, and stale-worker recovery
+- Per-attempt execution history
 
 ## Prerequisites
 
@@ -20,18 +21,45 @@ Go, React, TypeScript, PostgreSQL and Redis.
 
 ## Run the Backend
 
-From the repository root:
+Start PostgreSQL and Redis from the repository root:
 
-```bash
+```powershell
+docker compose up -d postgres redis
+```
+
+In a second PowerShell terminal, from the repository root:
+
+```powershell
 $env:DATABASE_URL="postgres://scheduler_user:local_dev_password@localhost:5432/scheduler_db?sslmode=disable"
+$env:REDIS_ADDR="localhost:6379"
+$env:WORKER_CONCURRENCY="3"
 go run ./backend
 ```
 
 Health endpoint: http://localhost:8080/api/health
 
-Start PostgreSQL first with `docker compose up -d postgres`. The API applies
-versioned SQL files from `migrations/` at startup, including on an existing
-database volume.
+The API applies versioned SQL files from `migrations/` at startup. Existing
+recurring jobs without a stored interval are migrated to a five-minute
+interval. `WORKER_CONCURRENCY` defaults to 3 and can be set from 1 to 32.
+
+## Scheduling and Job Payloads
+
+One-time jobs run at `run_at`. Recurring jobs use a fixed interval in
+`interval_seconds`, from 60 to 2,592,000 seconds. If the service was offline
+for multiple recurring intervals, it runs once and schedules the next future
+interval instead of replaying every missed occurrence.
+
+The initial allow-listed worker task is `log`. Its payload can be:
+
+```json
+{"type":"log","message":"Rebuild the daily report"}
+```
+
+An omitted type defaults to `log`; unsupported task types fail and follow the
+retry policy. Jobs get up to three attempts by default, with exponential
+backoff (from five seconds up to five minutes). A worker that does not finish
+within 30 seconds is stopped; the scheduler reclaims an expired 45-second
+lease and retries it when attempts remain.
 
 ## Job API
 
@@ -39,17 +67,12 @@ database volume.
 - `GET /api/v1/jobs` lists jobs.
 - `GET /api/v1/jobs/{id}` retrieves one job.
 - `PATCH /api/v1/jobs/{id}` updates supplied job fields (`name`, `description`,
-  `schedule_type`, `payload`, or `run_at`).
+  `schedule_type`, `interval_seconds`, `payload`, `run_at`, or `max_attempts`).
 - `DELETE /api/v1/jobs/{id}` deletes a job and returns `204 No Content`.
+- `GET /api/v1/jobs/{id}/runs` returns up to 100 recent execution attempts.
 
 Item endpoints return `404 Not Found` when the job ID does not exist. Updates
 validate names, schedule types, and JSON payloads using the job creation rules.
-
-The Go process runs a PostgreSQL-backed scheduler that claims due `one_time`
-jobs with row locking, then records them as `succeeded` or `failed`. The first
-built-in handler is a safe `log` task; its payload can include `{"type":"log",
-"message":"hello"}`. An omitted type defaults to `log`. Recurring jobs are not
-dispatched yet.
 
 ## Run the Frontend
 
@@ -63,9 +86,7 @@ npm run dev
 
 ## Roadmap
 
-- Job CRUD and PostgreSQL persistence
-- Scheduling engine
-- Redis-based task dispatch
-- Distributed workers
-- Retry and recovery mechanisms
-- Execution monitoring and workflow visualization
+- Workflow dependencies (DAG)
+- Worker monitoring and heartbeats
+- Authentication and role-based access
+- Deployment and GitHub documentation
