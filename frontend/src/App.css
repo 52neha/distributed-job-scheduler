@@ -184,6 +184,7 @@ button:disabled { cursor: wait; opacity: 0.68; }
 
 .job-form input, .job-form select { min-height: 42px; padding: 0 12px; }
 .job-form textarea { min-height: 82px; padding: 11px 12px; resize: vertical; }
+.job-form .payload-input { min-height: 108px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.45; }
 
 .job-form input:focus, .job-form textarea:focus, .job-form select:focus {
   border-color: #6c83e5;
@@ -213,6 +214,8 @@ button:disabled { cursor: wait; opacity: 0.68; }
 }
 
 .primary-button:hover:not(:disabled) { transform: translateY(-1px); background: #3459cf; }
+
+.form-actions { display: flex; gap: 9px; align-items: center; }
 
 .secondary-button {
   padding: 0 12px;
@@ -271,6 +274,18 @@ button:disabled { cursor: wait; opacity: 0.68; }
 .job-description { margin: 7px 0 11px; color: #7a879a; font-size: 12px; }
 .job-meta { display: flex; flex-wrap: wrap; gap: 7px 16px; color: #8793a5; font-size: 10px; text-transform: capitalize; }
 .job-id { display: inline-block; max-width: 100%; overflow: hidden; margin-top: 9px; color: #9aa5b5; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.job-actions { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 12px; }
+.text-button { padding: 0; border: 0; background: transparent; color: #4966bd; font-size: 11px; font-weight: 700; }
+.text-button:hover:not(:disabled) { text-decoration: underline; }
+.text-button:disabled { cursor: not-allowed; opacity: 0.45; }
+.text-button.danger-button { color: #b42318; }
+.job-last-error { margin: 9px 0 0; color: #b42318; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.run-history { margin-top: 13px; padding: 12px; border: 1px solid #e5eaf2; border-radius: 10px; background: #fafbfe; color: #63718a; font-size: 11px; }
+.run-history > strong { color: #34445e; }
+.run-history > p { margin: 8px 0 0; }
+.run-history ul { display: flex; flex-direction: column; gap: 10px; margin: 10px 0 0; padding: 0; list-style: none; }
+.run-history li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 9px; border-top: 1px solid #e8edf4; }
+.run-history .job-last-error { flex-basis: 100%; margin-top: 0; }
 
 .footer {
   display: flex;

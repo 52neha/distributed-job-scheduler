@@ -13,11 +13,33 @@ interface Job {
   description: string;
   status: string;
   schedule_type: string;
+  interval_seconds?: number;
+  payload: unknown;
+  run_at: string;
+  retry_at?: string;
+  attempts: number;
+  max_attempts: number;
+  started_at?: string;
+  finished_at?: string;
+  last_error?: string;
   created_at: string;
   updated_at: string;
 }
 
-function formatDate(value: string) {
+interface JobRun {
+  id: string;
+  job_id: string;
+  scheduled_for: string;
+  attempt: number;
+  status: string;
+  started_at: string;
+  finished_at?: string;
+  output?: string;
+  error?: string;
+}
+
+function formatDate(value?: string) {
+  if (!value) return "Not scheduled";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return new Intl.DateTimeFormat(undefined, {
@@ -26,34 +48,49 @@ function formatDate(value: string) {
   }).format(date);
 }
 
+function toLocalDateTime(value?: string) {
+  const date = value ? new Date(value) : new Date(Date.now() + 60_000);
+  if (Number.isNaN(date.getTime())) return "";
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
+}
+
+async function responseError(response: Response) {
+  const text = await response.text();
+  return text.trim() || `Request failed (${response.status}).`;
+}
+
 function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState("");
   const [jobs, setJobs] = useState<Job[]>([]);
   const [jobsLoading, setJobsLoading] = useState(true);
   const [jobsError, setJobsError] = useState("");
+  const [editingJobId, setEditingJobId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [scheduleType, setScheduleType] = useState("one_time");
+  const [intervalMinutes, setIntervalMinutes] = useState("5");
+  const [runAt, setRunAt] = useState(() => toLocalDateTime());
+  const [payloadText, setPayloadText] = useState('{"type":"log","message":"Job ran"}');
+  const [maxAttempts, setMaxAttempts] = useState("3");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  const [expandedHistory, setExpandedHistory] = useState<string | null>(null);
+  const [runsByJob, setRunsByJob] = useState<Record<string, JobRun[]>>({});
+  const [historyLoading, setHistoryLoading] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState("");
 
   const loadJobs = useCallback(async () => {
     setJobsLoading(true);
     setJobsError("");
     try {
       const response = await fetch("/api/v1/jobs");
-      if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || "Could not load jobs.");
-      }
-      const data: Job[] = await response.json();
-      setJobs(data);
+      if (!response.ok) throw new Error(await responseError(response));
+      setJobs(await response.json() as Job[]);
     } catch (error) {
-      setJobsError(
-        error instanceof Error ? error.message : "Could not connect to the jobs API.",
-      );
+      setJobsError(error instanceof Error ? error.message : "Could not load jobs.");
     } finally {
       setJobsLoading(false);
     }
@@ -61,12 +98,11 @@ function App() {
 
   useEffect(() => {
     let active = true;
-
     async function loadHealth() {
       try {
         const response = await fetch("/api/health");
         if (!response.ok) throw new Error("Backend returned an error.");
-        const data: HealthResponse = await response.json();
+        const data = await response.json() as HealthResponse;
         if (active) {
           setHealth(data);
           setHealthError("");
@@ -74,55 +110,123 @@ function App() {
       } catch {
         if (active) {
           setHealth(null);
-          setHealthError("Backend unavailable. Start the Go API to connect.");
+          setHealthError("Backend unavailable. Start the Go API and its dependencies.");
         }
       }
     }
-
     void loadHealth();
     void loadJobs();
-    return () => {
-      active = false;
-    };
+    return () => { active = false; };
   }, [loadJobs]);
+
+  function clearForm() {
+    setEditingJobId(null);
+    setName("");
+    setDescription("");
+    setScheduleType("one_time");
+    setIntervalMinutes("5");
+    setRunAt(toLocalDateTime());
+    setPayloadText('{"type":"log","message":"Job ran"}');
+    setMaxAttempts("3");
+    setFormError("");
+  }
+
+  function beginEdit(job: Job) {
+    setEditingJobId(job.id);
+    setName(job.name);
+    setDescription(job.description);
+    setScheduleType(job.schedule_type);
+    setIntervalMinutes(String(Math.max(1, Math.round((job.interval_seconds ?? 300) / 60))));
+    setRunAt(toLocalDateTime(job.run_at));
+    setPayloadText(JSON.stringify(job.payload ?? {}, null, 2));
+    setMaxAttempts(String(job.max_attempts));
+    setFormError("");
+    setSuccessMessage("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFormError("");
     setSuccessMessage("");
-    setSubmitting(true);
 
+    let payload: unknown;
     try {
-      const response = await fetch("/api/v1/jobs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: name.trim(),
-          description: description.trim(),
-          schedule_type: scheduleType,
-        }),
-      });
+      payload = JSON.parse(payloadText);
+    } catch {
+      setFormError("Payload must be valid JSON.");
+      return;
+    }
 
-      if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || "Could not create the job.");
-      }
+    setSubmitting(true);
+    try {
+      const body: Record<string, unknown> = {
+        name: name.trim(),
+        description: description.trim(),
+        schedule_type: scheduleType,
+        payload,
+        max_attempts: Number(maxAttempts),
+      };
+      if (runAt) body.run_at = new Date(runAt).toISOString();
+      if (scheduleType === "recurring") body.interval_seconds = Number(intervalMinutes) * 60;
 
-      const createdJob: Job = await response.json();
-      setJobs((currentJobs) => [
-        createdJob,
-        ...currentJobs.filter((job) => job.id !== createdJob.id),
-      ]);
-      setName("");
-      setDescription("");
-      setScheduleType("one_time");
-      setSuccessMessage("Job created and saved to PostgreSQL.");
-    } catch (error) {
-      setFormError(
-        error instanceof Error ? error.message : "Could not connect to the jobs API.",
+      const response = await fetch(
+        editingJobId ? `/api/v1/jobs/${editingJobId}` : "/api/v1/jobs",
+        {
+          method: editingJobId ? "PATCH" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
       );
+      if (!response.ok) throw new Error(await responseError(response));
+      const wasEditing = Boolean(editingJobId);
+      clearForm();
+      setSuccessMessage(wasEditing ? "Job updated." : "Job created and queued for its scheduled time.");
+      await loadJobs();
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "Could not save the job.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function deleteJob(job: Job) {
+    if (!window.confirm(`Delete "${job.name}" and its execution history?`)) return;
+    setJobsError("");
+    try {
+      const response = await fetch(`/api/v1/jobs/${job.id}`, { method: "DELETE" });
+      if (!response.ok) throw new Error(await responseError(response));
+      setJobs((current) => current.filter((item) => item.id !== job.id));
+      setRunsByJob((current) => {
+        const next = { ...current };
+        delete next[job.id];
+        return next;
+      });
+      if (editingJobId === job.id) clearForm();
+    } catch (error) {
+      setJobsError(error instanceof Error ? error.message : "Could not delete the job.");
+    }
+  }
+
+  async function toggleHistory(jobId: string) {
+    if (expandedHistory === jobId) {
+      setExpandedHistory(null);
+      setHistoryError("");
+      return;
+    }
+    setExpandedHistory(jobId);
+    setHistoryError("");
+    if (runsByJob[jobId]) return;
+    setHistoryLoading(jobId);
+    try {
+      const response = await fetch(`/api/v1/jobs/${jobId}/runs`);
+      if (!response.ok) throw new Error(await responseError(response));
+      const runs = await response.json() as JobRun[];
+      setRunsByJob((current) => ({ ...current, [jobId]: runs }));
+    } catch (error) {
+      setHistoryError(error instanceof Error ? error.message : "Could not load execution history.");
+    } finally {
+      setHistoryLoading(null);
     }
   }
 
@@ -131,31 +235,20 @@ function App() {
       <header className="topbar">
         <a className="brand" href="/" aria-label="Orbit Scheduler home">
           <span className="brand-mark" aria-hidden="true">O</span>
-          <span>
-            <strong>Orbit Scheduler</strong>
-            <small>Distributed job orchestration</small>
-          </span>
+          <span><strong>Orbit Scheduler</strong><small>Distributed job orchestration</small></span>
         </a>
-        <div className="environment">
-          <span className="environment-dot" />
-          LOCAL DEVELOPMENT
-        </div>
+        <div className="environment"><span className="environment-dot" />LOCAL DEVELOPMENT</div>
       </header>
 
       <section className="welcome">
         <div>
           <p className="eyebrow">SCHEDULER OVERVIEW</p>
           <h1>Jobs, all in one place.</h1>
-          <p className="welcome-copy">
-            Create jobs, review their status, and keep an eye on your scheduler.
-          </p>
+          <p className="welcome-copy">Create, schedule, and review background work.</p>
         </div>
         <div className="connection-card">
           <span className={"connection-indicator" + (health ? " is-up" : "")} />
-          <div>
-            <span className="connection-label">API connection</span>
-            <strong>{health ? health.status : healthError || "Checking…"}</strong>
-          </div>
+          <div><span className="connection-label">API connection</span><strong>{health ? health.status : healthError || "Checking…"}</strong></div>
           {health && <span className="connection-service">{health.service}</span>}
         </div>
       </section>
@@ -164,121 +257,110 @@ function App() {
         <section className="panel create-panel">
           <div className="panel-heading">
             <div>
-              <p className="eyebrow">NEW JOB</p>
-              <h2>Create a job</h2>
+              <p className="eyebrow">{editingJobId ? "EDIT JOB" : "NEW JOB"}</p>
+              <h2>{editingJobId ? "Update a job" : "Create a job"}</h2>
             </div>
-            <span className="heading-icon" aria-hidden="true">+</span>
+            <span className="heading-icon" aria-hidden="true">{editingJobId ? "✎" : "+"}</span>
           </div>
 
           <form className="job-form" onSubmit={handleSubmit}>
             <label htmlFor="job-name">Job name</label>
-            <input
-              id="job-name"
-              name="name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="e.g. daily-report"
-              maxLength={150}
-              required
-            />
+            <input id="job-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. daily-report" maxLength={150} required />
 
             <label htmlFor="job-description">Description <span>Optional</span></label>
-            <textarea
-              id="job-description"
-              name="description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="What should this job do?"
-              rows={3}
-            />
+            <textarea id="job-description" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What should this job do?" rows={2} />
 
-            <label htmlFor="schedule-type">Schedule type</label>
-            <select
-              id="schedule-type"
-              name="schedule_type"
-              value={scheduleType}
-              onChange={(event) => setScheduleType(event.target.value)}
-            >
+            <label htmlFor="schedule-type">Schedule</label>
+            <select id="schedule-type" value={scheduleType} onChange={(event) => setScheduleType(event.target.value)}>
               <option value="one_time">One time</option>
-              <option value="recurring">Recurring</option>
+              <option value="recurring">Repeat at an interval</option>
             </select>
+
+            {scheduleType === "recurring" && <>
+              <label htmlFor="interval-minutes">Repeat every (minutes)</label>
+              <input id="interval-minutes" type="number" min={1} max={43200} step={1} value={intervalMinutes} onChange={(event) => setIntervalMinutes(event.target.value)} required />
+            </>}
+
+            <label htmlFor="run-at">{scheduleType === "recurring" ? "First run" : "Run at"}</label>
+            <input id="run-at" type="datetime-local" value={runAt} onChange={(event) => setRunAt(event.target.value)} />
+
+            <label htmlFor="job-payload">Task payload <span>JSON · log task</span></label>
+            <textarea id="job-payload" className="payload-input" value={payloadText} onChange={(event) => setPayloadText(event.target.value)} rows={4} spellCheck={false} required />
+
+            <label htmlFor="max-attempts">Maximum attempts</label>
+            <input id="max-attempts" type="number" min={1} max={10} step={1} value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)} required />
 
             {formError && <p className="form-message error-message" role="alert">{formError}</p>}
             {successMessage && <p className="form-message success-message" role="status">{successMessage}</p>}
 
-            <button className="primary-button" type="submit" disabled={submitting}>
-              {submitting ? "Creating job…" : "Create job"}
-            </button>
+            <div className="form-actions">
+              <button className="primary-button" type="submit" disabled={submitting}>
+                {submitting ? "Saving…" : editingJobId ? "Save changes" : "Create job"}
+              </button>
+              {editingJobId && <button className="secondary-button" type="button" onClick={clearForm} disabled={submitting}>Cancel</button>}
+            </div>
           </form>
         </section>
 
         <section className="panel jobs-panel">
           <div className="panel-heading jobs-heading">
-            <div>
-              <p className="eyebrow">PERSISTED IN POSTGRESQL</p>
-              <h2>Your jobs <span className="job-count">{jobs.length}</span></h2>
-            </div>
-            <button
-              className="secondary-button"
-              type="button"
-              onClick={() => void loadJobs()}
-              disabled={jobsLoading}
-            >
-              <span aria-hidden="true">↻</span>
-              {jobsLoading ? "Loading…" : "Refresh"}
+            <div><p className="eyebrow">POSTGRESQL + REDIS WORKERS</p><h2>Your jobs <span className="job-count">{jobs.length}</span></h2></div>
+            <button className="secondary-button" type="button" onClick={() => void loadJobs()} disabled={jobsLoading}>
+              <span aria-hidden="true">↻</span>{jobsLoading ? "Loading…" : "Refresh"}
             </button>
           </div>
 
           {jobsError ? (
-            <div className="empty-state error-state" role="alert">
-              <strong>Couldn’t load jobs</strong>
-              <p>{jobsError}</p>
-              <button className="secondary-button" type="button" onClick={() => void loadJobs()}>
-                Try again
-              </button>
-            </div>
+            <div className="empty-state error-state" role="alert"><strong>Couldn’t load jobs</strong><p>{jobsError}</p><button className="secondary-button" type="button" onClick={() => void loadJobs()}>Try again</button></div>
           ) : jobsLoading && jobs.length === 0 ? (
-            <div className="empty-state">
-              <span className="empty-orbit" aria-hidden="true">◌</span>
-              <p>Loading jobs from the API…</p>
-            </div>
+            <div className="empty-state"><span className="empty-orbit" aria-hidden="true">◌</span><p>Loading jobs from the API…</p></div>
           ) : jobs.length === 0 ? (
-            <div className="empty-state">
-              <span className="empty-orbit" aria-hidden="true">◌</span>
-              <strong>No jobs yet</strong>
-              <p>Create your first job with the form.</p>
-            </div>
+            <div className="empty-state"><span className="empty-orbit" aria-hidden="true">◌</span><strong>No jobs yet</strong><p>Create your first job with the form.</p></div>
           ) : (
             <div className="job-list" aria-live="polite">
-              {jobs.map((job) => (
-                <article className="job-item" key={job.id}>
+              {jobs.map((job) => {
+                const isActive = job.status === "running" || job.status === "queued";
+                const isRecurring = job.schedule_type === "recurring";
+                return <article className="job-item" key={job.id}>
                   <div className="job-main">
                     <div className="job-title-row">
                       <h3>{job.name}</h3>
-                      <span className={"status-badge status-" + job.status.toLowerCase()}>
-                        {job.status}
-                      </span>
+                      <span className={"status-badge status-" + job.status.toLowerCase()}>{job.status}</span>
                     </div>
-                    <p className="job-description">
-                      {job.description || "No description provided"}
-                    </p>
+                    <p className="job-description">{job.description || "No description provided"}</p>
                     <div className="job-meta">
-                      <span>{job.schedule_type.replace("_", " ")}</span>
-                      <span>Created {formatDate(job.created_at)}</span>
+                      <span>{isRecurring ? `Every ${Math.round((job.interval_seconds ?? 300) / 60)} min` : "One time"}</span>
+                      <span>{job.retry_at ? `Retry ${formatDate(job.retry_at)}` : `Next run ${formatDate(job.run_at)}`}</span>
+                      <span>Attempts {job.attempts}/{job.max_attempts}</span>
                     </div>
+                    {job.last_error && <p className="job-last-error">{job.last_error}</p>}
                     <code className="job-id">{job.id}</code>
+                    <div className="job-actions">
+                      <button className="text-button" type="button" onClick={() => beginEdit(job)} disabled={isActive}>Edit</button>
+                      <button className="text-button danger-button" type="button" onClick={() => void deleteJob(job)} disabled={isActive}>Delete</button>
+                      <button className="text-button" type="button" onClick={() => void toggleHistory(job.id)}>
+                        {historyLoading === job.id ? "Loading history…" : expandedHistory === job.id ? "Hide history" : "Run history"}
+                      </button>
+                    </div>
+                    {expandedHistory === job.id && <div className="run-history">
+                      <strong>Recent attempts</strong>
+                      {historyError ? <p className="error-message">{historyError}</p> : (runsByJob[job.id] ?? []).length === 0 ? <p>No executions recorded yet.</p> :
+                        <ul>{runsByJob[job.id].map((run) => <li key={run.id}>
+                          <span className={"status-badge status-" + run.status}>{run.status}</span>
+                          <span>Attempt {run.attempt} · {formatDate(run.started_at)}</span>
+                          {run.error && <span className="job-last-error">{run.error}</span>}
+                          {run.output && <span>{run.output}</span>}
+                        </li>)}</ul>}
+                    </div>}
                   </div>
-                </article>
-              ))}
+                </article>;
+              })}
             </div>
           )}
         </section>
       </section>
 
-      <footer className="footer">
-        <span>Orbit Scheduler</span>
-        <span>Development build · Go API + PostgreSQL</span>
-      </footer>
+      <footer className="footer"><span>Orbit Scheduler</span><span>Go API · PostgreSQL · Redis Streams</span></footer>
     </main>
   );
 }
