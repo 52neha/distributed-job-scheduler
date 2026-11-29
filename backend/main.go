@@ -3,11 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/52neha/distributed-job-scheduler/migrations"
+	"github.com/redis/go-redis/v9"
 )
 
 type HealthResponse struct {
@@ -61,14 +67,42 @@ func main() {
 	}
 	defer db.Close()
 
+	redisAddr := os.Getenv("REDIS_ADDR")
+	if redisAddr == "" {
+		redisAddr = "localhost:6379"
+	}
+	queue := redis.NewClient(&redis.Options{Addr: redisAddr})
+	defer queue.Close()
+	redisCtx, redisCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := queue.Ping(redisCtx).Err(); err != nil {
+		redisCancel()
+		log.Fatalf("Connect to Redis at %s: %v", redisAddr, err)
+	}
+	redisCancel()
+
 	migrationCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := migrations.Apply(migrationCtx, db); err != nil {
 		log.Fatalf("Apply database migrations: %v", err)
 	}
 
-	scheduler := &Scheduler{db: db}
-	go scheduler.Run(context.Background())
+	if err := ensureWorkerGroup(context.Background(), queue); err != nil {
+		log.Fatalf("Create Redis worker group: %v", err)
+	}
+	workerCount, err := configuredWorkerCount()
+	if err != nil {
+		log.Fatal(err)
+	}
+	serviceCtx, stopServices := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopServices()
+
+	scheduler := &Scheduler{db: db, queue: queue}
+	go scheduler.Run(serviceCtx)
+	for workerIndex := 0; workerIndex < workerCount; workerIndex++ {
+		consumer := fmt.Sprintf("worker-%d-%d", os.Getpid(), workerIndex+1)
+		worker := &Worker{db: db, queue: queue, consumer: consumer}
+		go worker.Run(serviceCtx)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler)
@@ -77,6 +111,7 @@ func main() {
 	mux.HandleFunc("GET /api/v1/jobs/{id}", getJobHandler(db))
 	mux.HandleFunc("PATCH /api/v1/jobs/{id}", updateJobHandler(db))
 	mux.HandleFunc("DELETE /api/v1/jobs/{id}", deleteJobHandler(db))
+	mux.HandleFunc("GET /api/v1/jobs/{id}/runs", listJobRunsHandler(db))
 
 	server := &http.Server{
 		Addr:    ":8080",
@@ -84,8 +119,31 @@ func main() {
 	}
 
 	log.Println("Scheduler API starting on http://localhost:8080")
-	if err := server.ListenAndServe(); err != nil &&
-		err != http.ErrServerClosed {
-		log.Fatal(err)
+	serverErr := make(chan error, 1)
+	go func() { serverErr <- server.ListenAndServe() }()
+	select {
+	case <-serviceCtx.Done():
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelShutdown()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("HTTP server shutdown: %v", err)
+		}
+		<-serverErr
+	case err := <-serverErr:
+		if err != nil && err != http.ErrServerClosed {
+			log.Fatalf("HTTP server: %v", err)
+		}
 	}
+}
+
+func configuredWorkerCount() (int, error) {
+	value := os.Getenv("WORKER_CONCURRENCY")
+	if value == "" {
+		return 3, nil
+	}
+	count, err := strconv.Atoi(value)
+	if err != nil || count < 1 || count > 32 {
+		return 0, fmt.Errorf("WORKER_CONCURRENCY must be between 1 and 32")
+	}
+	return count, nil
 }

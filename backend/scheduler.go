@@ -5,25 +5,33 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
 	schedulerPollInterval = time.Second
-	jobExecutionTimeout   = 30 * time.Second
-	maxJobsPerPoll        = 10
+	workerLeaseDuration   = 45 * time.Second
+	retryBaseDelay        = 5 * time.Second
+	retryMaxDelay         = 5 * time.Minute
+	maxJobsPerPoll        = 50
+	jobQueueStream        = "scheduler:jobs"
+	jobWorkerGroup        = "scheduler-workers"
 )
 
 type Scheduler struct {
-	db *pgxpool.Pool
+	db    *pgxpool.Pool
+	queue *redis.Client
 }
 
-type logJobPayload struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
+type QueueMessage struct {
+	JobID        string    `json:"job_id"`
+	ScheduledFor time.Time `json:"scheduled_for"`
+	Attempt      int       `json:"attempt"`
 }
 
 func (s *Scheduler) Run(ctx context.Context) {
@@ -31,117 +39,227 @@ func (s *Scheduler) Run(ctx context.Context) {
 	defer ticker.Stop()
 
 	log.Printf("Scheduler started; polling every %s", schedulerPollInterval)
-	// Check once at startup so already-due jobs do not wait for the first tick.
-	s.runDueJobs(ctx)
+	s.runOnce(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			log.Println("Scheduler stopped")
 			return
 		case <-ticker.C:
-			s.runDueJobs(ctx)
+			s.runOnce(ctx)
 		}
 	}
 }
 
-func (s *Scheduler) runDueJobs(ctx context.Context) {
-	for range maxJobsPerPoll {
-		job, err := s.claimDueJob(ctx)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return
-		}
-		if err != nil {
-			log.Printf("Scheduler could not claim a due job: %v", err)
-			return
-		}
-
-		executionCtx, cancel := context.WithTimeout(ctx, jobExecutionTimeout)
-		err = executeJob(executionCtx, job)
-		cancel()
-
-		if err := s.recordJobResult(ctx, job.ID, err); err != nil {
-			log.Printf("Could not record result for job %s: %v", job.ID, err)
-		}
+func (s *Scheduler) runOnce(ctx context.Context) {
+	if err := s.recoverExpiredJobs(ctx); err != nil {
+		log.Printf("Scheduler could not recover expired jobs: %v", err)
+	}
+	if err := s.enqueueDueJobs(ctx); err != nil {
+		log.Printf("Scheduler could not enqueue due jobs: %v", err)
+	}
+	if err := s.publishOutbox(ctx); err != nil {
+		log.Printf("Scheduler could not publish queued jobs: %v", err)
 	}
 }
 
-func (s *Scheduler) claimDueJob(ctx context.Context) (Job, error) {
-	return scanJob(s.db.QueryRow(ctx, `
-		WITH due_job AS (
+// enqueueDueJobs changes pending jobs to queued and writes their dispatch event
+// in the same PostgreSQL transaction. This prevents a database/Redis dual-write
+// from silently losing a job.
+func (s *Scheduler) enqueueDueJobs(ctx context.Context) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, `
+		WITH due_jobs AS (
 			SELECT id
 			FROM jobs
 			WHERE status = 'pending'
-			  AND schedule_type = 'one_time'
-			  AND run_at <= CURRENT_TIMESTAMP
-			ORDER BY run_at, created_at
+			  AND COALESCE(retry_at, run_at) <= CURRENT_TIMESTAMP
+			ORDER BY COALESCE(retry_at, run_at), run_at, id
+			LIMIT $1
 			FOR UPDATE SKIP LOCKED
-			LIMIT 1
 		)
 		UPDATE jobs AS j
-		SET status = 'running',
-		    attempts = attempts + 1,
-		    started_at = CURRENT_TIMESTAMP,
-		    finished_at = NULL,
-		    last_error = NULL,
+		SET status = 'queued',
+		    retry_at = NULL,
 		    updated_at = CURRENT_TIMESTAMP
-		FROM due_job
-		WHERE j.id = due_job.id
-		RETURNING
-			j.id::text,
-			j.name,
-			COALESCE(j.description, ''),
-			j.status,
-			j.schedule_type,
-			j.payload,
-			j.run_at,
-			j.attempts,
-			j.max_attempts,
-			j.started_at,
-			j.finished_at,
-			j.last_error,
-			j.created_at,
-			j.updated_at
-	`))
-}
-
-func executeJob(ctx context.Context, job Job) error {
-	if err := ctx.Err(); err != nil {
+		FROM due_jobs
+		WHERE j.id = due_jobs.id
+		RETURNING j.id::text, j.run_at, j.attempts + 1
+	`, maxJobsPerPoll)
+	if err != nil {
 		return err
 	}
 
-	var payload logJobPayload
-	if len(job.Payload) > 0 {
-		if err := json.Unmarshal(job.Payload, &payload); err != nil {
-			return errors.New("job payload must be a JSON object")
+	var messages []QueueMessage
+	for rows.Next() {
+		var message QueueMessage
+		if err := rows.Scan(&message.JobID, &message.ScheduledFor, &message.Attempt); err != nil {
+			rows.Close()
+			return err
+		}
+		messages = append(messages, message)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, message := range messages {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO job_outbox (job_id, scheduled_for, attempt)
+			VALUES ($1::uuid, $2, $3)
+		`, message.JobID, message.ScheduledFor, message.Attempt); err != nil {
+			return err
 		}
 	}
-	if payload.Type == "" {
-		// The initial worker supports a safe logging task for empty/default payloads.
-		payload.Type = "log"
-	}
-	if payload.Type != "log" {
-		return errors.New("unsupported job type: " + payload.Type)
-	}
-
-	log.Printf("Job %s (%q) executed: %s", job.ID, job.Name, payload.Message)
-	return nil
+	return tx.Commit(ctx)
 }
 
-func (s *Scheduler) recordJobResult(ctx context.Context, jobID string, executionErr error) error {
-	status := "succeeded"
-	var lastError any
-	if executionErr != nil {
-		status = "failed"
-		lastError = executionErr.Error()
+// publishOutbox appends unpublished events to a Redis Stream. Redis consumer
+// groups retain unacknowledged messages so another worker can recover them.
+func (s *Scheduler) publishOutbox(ctx context.Context) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, job_id::text, scheduled_for, attempt
+		FROM job_outbox
+		WHERE published_at IS NULL
+		ORDER BY created_at
+		LIMIT $1
+		FOR UPDATE SKIP LOCKED
+	`, maxJobsPerPoll)
+	if err != nil {
+		return err
+	}
+	type outboxRow struct {
+		ID      string
+		Message QueueMessage
+	}
+	var batch []outboxRow
+	for rows.Next() {
+		var item outboxRow
+		if err := rows.Scan(&item.ID, &item.Message.JobID, &item.Message.ScheduledFor, &item.Message.Attempt); err != nil {
+			rows.Close()
+			return err
+		}
+		batch = append(batch, item)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
 	}
 
-	_, err := s.db.Exec(ctx, `
-		UPDATE jobs
-		SET status = $2,
-		    finished_at = CURRENT_TIMESTAMP,
-		    last_error = $3,
-		    updated_at = CURRENT_TIMESTAMP
-		WHERE id::text = $1 AND status = 'running'
-	`, jobID, status, lastError)
-	return err
+	for _, item := range batch {
+		encoded, err := json.Marshal(item.Message)
+		if err != nil {
+			return err
+		}
+		if err := s.queue.XAdd(ctx, &redis.XAddArgs{
+			Stream: jobQueueStream,
+			Values: map[string]any{"message": string(encoded)},
+		}).Err(); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE job_outbox SET published_at = CURRENT_TIMESTAMP WHERE id::text = $1`, item.ID,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Scheduler) recoverExpiredJobs(ctx context.Context) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, attempts, max_attempts
+		FROM jobs
+		WHERE status = 'running' AND lease_expires_at <= CURRENT_TIMESTAMP
+		ORDER BY lease_expires_at
+		LIMIT $1
+		FOR UPDATE SKIP LOCKED
+	`, maxJobsPerPoll)
+	if err != nil {
+		return err
+	}
+	type expiredJob struct {
+		id          string
+		attempts    int
+		maxAttempts int
+	}
+	var expired []expiredJob
+	for rows.Next() {
+		var job expiredJob
+		if err := rows.Scan(&job.id, &job.attempts, &job.maxAttempts); err != nil {
+			rows.Close()
+			return err
+		}
+		expired = append(expired, job)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, job := range expired {
+		const message = "worker lease expired before the attempt completed"
+		if _, err := tx.Exec(ctx, `
+			UPDATE job_runs
+			SET status = 'failed', finished_at = CURRENT_TIMESTAMP, error = $3
+			WHERE job_id = $1::uuid AND attempt = $2 AND status = 'running'
+		`, job.id, job.attempts, message); err != nil {
+			return err
+		}
+		if job.attempts < job.maxAttempts {
+			_, err = tx.Exec(ctx, `
+				UPDATE jobs
+				SET status = 'pending', retry_at = CURRENT_TIMESTAMP + ($2 * INTERVAL '1 second'),
+				    lease_expires_at = NULL, finished_at = CURRENT_TIMESTAMP,
+				    last_error = $3, updated_at = CURRENT_TIMESTAMP
+				WHERE id::text = $1
+			`, job.id, int64(retryDelay(job.attempts).Seconds()), message)
+		} else {
+			_, err = tx.Exec(ctx, `
+				UPDATE jobs
+				SET status = 'failed', retry_at = NULL, lease_expires_at = NULL,
+				    finished_at = CURRENT_TIMESTAMP, last_error = $2,
+				    updated_at = CURRENT_TIMESTAMP
+				WHERE id::text = $1
+			`, job.id, message)
+		}
+		if err != nil {
+			return err
+		}
+		log.Printf("Recovered expired worker lease for job %s (attempt %d)", job.id, job.attempts)
+	}
+	return tx.Commit(ctx)
+}
+
+func retryDelay(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	delay := time.Duration(float64(retryBaseDelay) * math.Pow(2, float64(attempt-1)))
+	if delay > retryMaxDelay {
+		return retryMaxDelay
+	}
+	return delay
+}
+
+func isNoRows(err error) bool {
+	return errors.Is(err, pgx.ErrNoRows)
 }
