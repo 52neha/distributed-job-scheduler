@@ -10,9 +10,15 @@ CREATE TABLE IF NOT EXISTS jobs (
 
     schedule_type VARCHAR(30) NOT NULL DEFAULT 'one_time',
 
+    interval_seconds INTEGER,
+
     payload JSONB NOT NULL DEFAULT '{}'::jsonb,
 
     run_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    retry_at TIMESTAMPTZ,
+
+    lease_expires_at TIMESTAMPTZ,
 
     attempts INTEGER NOT NULL DEFAULT 0,
 
@@ -26,9 +32,46 @@ CREATE TABLE IF NOT EXISTS jobs (
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT jobs_interval_seconds_check CHECK (
+        (schedule_type = 'one_time' AND interval_seconds IS NULL)
+        OR (schedule_type = 'recurring' AND interval_seconds BETWEEN 60 AND 2592000)
+    )
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_pending_run_at
     ON jobs (run_at)
     WHERE status = 'pending';
+
+CREATE INDEX IF NOT EXISTS idx_jobs_due
+    ON jobs (COALESCE(retry_at, run_at), run_at)
+    WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS job_runs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    job_id UUID NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    scheduled_for TIMESTAMPTZ NOT NULL,
+    attempt INTEGER NOT NULL CHECK (attempt > 0),
+    status VARCHAR(20) NOT NULL DEFAULT 'running',
+    started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at TIMESTAMPTZ,
+    output TEXT,
+    error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_runs_job_started
+    ON job_runs (job_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS job_outbox (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    job_id UUID NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    scheduled_for TIMESTAMPTZ NOT NULL,
+    attempt INTEGER NOT NULL CHECK (attempt > 0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    published_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_outbox_unpublished
+    ON job_outbox (created_at)
+    WHERE published_at IS NULL;
