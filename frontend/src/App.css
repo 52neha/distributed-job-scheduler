@@ -185,6 +185,8 @@ button:disabled { cursor: wait; opacity: 0.68; }
 .job-form input, .job-form select { min-height: 42px; padding: 0 12px; }
 .job-form textarea { min-height: 82px; padding: 11px 12px; resize: vertical; }
 .job-form .payload-input { min-height: 108px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.45; }
+.payload-help { margin: 7px 0 0; color: #7a879a; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.payload-help code { color: #52647e; }
 
 .job-form input:focus, .job-form textarea:focus, .job-form select:focus {
   border-color: #6c83e5;

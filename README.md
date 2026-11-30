@@ -49,10 +49,23 @@ One-time jobs run at `run_at`. Recurring jobs use a fixed interval in
 for multiple recurring intervals, it runs once and schedules the next future
 interval instead of replaying every missed occurrence.
 
-The initial allow-listed worker task is `log`. Its payload can be:
+Workers support three allow-listed task types:
 
 ```json
 {"type":"log","message":"Rebuild the daily report"}
+```
+
+`sum` calculates and records the result of a bounded list of numbers:
+
+```json
+{"type":"sum","values":[2,3,5]}
+```
+
+`delay` waits for 0-25 seconds, which is useful for exercising worker
+concurrency and timeouts:
+
+```json
+{"type":"delay","seconds":5}
 ```
 
 An omitted type defaults to `log`; unsupported task types fail and follow the

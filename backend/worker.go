@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,8 +29,15 @@ type Worker struct {
 }
 
 type logJobPayload struct {
-	Type    string `json:"type"`
 	Message string `json:"message"`
+}
+
+type sumJobPayload struct {
+	Values []float64 `json:"values"`
+}
+
+type delayJobPayload struct {
+	Seconds int `json:"seconds"`
 }
 
 func ensureWorkerGroup(ctx context.Context, queue *redis.Client) error {
@@ -164,17 +173,39 @@ func executeJob(ctx context.Context, job Job) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	var payload logJobPayload
+	var envelope struct {
+		Type string `json:"type"`
+	}
 	if len(job.Payload) > 0 {
-		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		if err := json.Unmarshal(job.Payload, &envelope); err != nil {
 			return "", errors.New("job payload must be a JSON object")
 		}
 	}
-	if payload.Type == "" {
-		payload.Type = "log"
+	if envelope.Type == "" {
+		envelope.Type = "log"
 	}
-	if payload.Type != "log" {
-		return "", fmt.Errorf("unsupported job type: %s", payload.Type)
+
+	handlers := map[string]func(context.Context, Job) (string, error){
+		"log":   executeLogJob,
+		"sum":   executeSumJob,
+		"delay": executeDelayJob,
+	}
+	handler, ok := handlers[envelope.Type]
+	if !ok {
+		return "", fmt.Errorf("unsupported job type: %s", envelope.Type)
+	}
+	return handler(ctx, job)
+}
+
+func executeLogJob(ctx context.Context, job Job) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	var payload logJobPayload
+	if len(job.Payload) > 0 {
+		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+			return "", errors.New("log payload must be a JSON object")
+		}
 	}
 	if len(payload.Message) > 4096 {
 		return "", errors.New("log message cannot exceed 4096 characters")
@@ -184,6 +215,49 @@ func executeJob(ctx context.Context, job Job) (string, error) {
 	}
 	log.Printf("Job %s (%q): %s", job.ID, job.Name, payload.Message)
 	return payload.Message, nil
+}
+
+func executeSumJob(ctx context.Context, job Job) (string, error) {
+	var payload sumJobPayload
+	if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		return "", errors.New("sum payload must be a JSON object")
+	}
+	if len(payload.Values) == 0 || len(payload.Values) > 10000 {
+		return "", errors.New("sum requires between 1 and 10000 numeric values")
+	}
+	var total float64
+	for _, value := range payload.Values {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		total += value
+		if math.IsInf(total, 0) || math.IsNaN(total) {
+			return "", errors.New("sum result is outside the supported numeric range")
+		}
+	}
+	output := strconv.FormatFloat(total, 'f', -1, 64)
+	log.Printf("Job %s (%q) calculated sum: %s", job.ID, job.Name, output)
+	return output, nil
+}
+
+func executeDelayJob(ctx context.Context, job Job) (string, error) {
+	var payload delayJobPayload
+	if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		return "", errors.New("delay payload must be a JSON object")
+	}
+	if payload.Seconds < 0 || payload.Seconds > 25 {
+		return "", errors.New("delay seconds must be between 0 and 25")
+	}
+	timer := time.NewTimer(time.Duration(payload.Seconds) * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-timer.C:
+		output := fmt.Sprintf("Completed after %d seconds", payload.Seconds)
+		log.Printf("Job %s (%q): %s", job.ID, job.Name, output)
+		return output, nil
+	}
 }
 
 func (w *Worker) finishAttempt(ctx context.Context, queued QueueMessage, output string, runErr error) error {

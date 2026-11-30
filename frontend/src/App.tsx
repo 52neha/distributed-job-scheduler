@@ -284,8 +284,9 @@ function App() {
             <label htmlFor="run-at">{scheduleType === "recurring" ? "First run" : "Run at"}</label>
             <input id="run-at" type="datetime-local" value={runAt} onChange={(event) => setRunAt(event.target.value)} />
 
-            <label htmlFor="job-payload">Task payload <span>JSON · log task</span></label>
+            <label htmlFor="job-payload">Task payload <span>JSON · log, sum, or delay</span></label>
             <textarea id="job-payload" className="payload-input" value={payloadText} onChange={(event) => setPayloadText(event.target.value)} rows={4} spellCheck={false} required />
+            <p className="payload-help">Examples: <code>{'{"type":"log","message":"hello"}'}</code>, <code>{'{"type":"sum","values":[2,3,5]}'}</code>, or <code>{'{"type":"delay","seconds":5}'}</code>.</p>
 
             <label htmlFor="max-attempts">Maximum attempts</label>
             <input id="max-attempts" type="number" min={1} max={10} step={1} value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)} required />
