@@ -113,6 +113,8 @@ func main() {
 	mux.HandleFunc("PATCH /api/v1/jobs/{id}", updateJobHandler(db))
 	mux.HandleFunc("DELETE /api/v1/jobs/{id}", deleteJobHandler(db))
 	mux.HandleFunc("GET /api/v1/jobs/{id}/runs", listJobRunsHandler(db))
+	mux.HandleFunc("GET /api/v1/jobs/{id}/dependencies", getDependenciesHandler(db))
+	mux.HandleFunc("PUT /api/v1/jobs/{id}/dependencies", replaceDependenciesHandler(db))
 
 	server := &http.Server{
 		Addr:    ":8080",

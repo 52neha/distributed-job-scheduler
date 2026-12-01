@@ -91,6 +91,8 @@ function App() {
   const [runsByJob, setRunsByJob] = useState<Record<string, JobRun[]>>({});
   const [historyLoading, setHistoryLoading] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState("");
+  const [dependencyIDs, setDependencyIDs] = useState<string[]>([]);
+  const [dependencyLoading, setDependencyLoading] = useState(false);
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [workersLoading, setWorkersLoading] = useState(true);
   const [workersError, setWorkersError] = useState("");
@@ -160,6 +162,8 @@ function App() {
     setRunAt(toLocalDateTime());
     setPayloadText('{"type":"log","message":"Job ran"}');
     setMaxAttempts("3");
+    setDependencyIDs([]);
+    setDependencyLoading(false);
     setFormError("");
   }
 
@@ -172,6 +176,15 @@ function App() {
     setRunAt(toLocalDateTime(job.run_at));
     setPayloadText(JSON.stringify(job.payload ?? {}, null, 2));
     setMaxAttempts(String(job.max_attempts));
+    setDependencyIDs([]);
+    setDependencyLoading(true);
+    void fetch(`/api/v1/jobs/${job.id}/dependencies`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await responseError(response));
+        setDependencyIDs(await response.json() as string[]);
+      })
+      .catch((error) => setFormError(error instanceof Error ? error.message : "Could not load dependencies."))
+      .finally(() => setDependencyLoading(false));
     setFormError("");
     setSuccessMessage("");
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -212,6 +225,16 @@ function App() {
       );
       if (!response.ok) throw new Error(await responseError(response));
       const wasEditing = Boolean(editingJobId);
+      const savedJob = await response.json() as Job;
+      const dependenciesCanChange = !editingJobId || jobs.find((job) => job.id === editingJobId)?.status === "pending";
+      if (dependenciesCanChange && scheduleType === "one_time") {
+        const dependencyResponse = await fetch(`/api/v1/jobs/${savedJob.id}/dependencies`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ depends_on_job_ids: dependencyIDs }),
+        });
+        if (!dependencyResponse.ok) throw new Error(`Job saved, but dependencies were not saved: ${await responseError(dependencyResponse)}`);
+      }
       clearForm();
       setSuccessMessage(wasEditing ? "Job updated." : "Job created and queued for its scheduled time.");
       await loadJobs();
@@ -323,6 +346,14 @@ function App() {
               <option value="recurring">Repeat at an interval</option>
             </select>
 
+            {scheduleType === "one_time" && (!editingJobId || jobs.find((job) => job.id === editingJobId)?.status === "pending") && <>
+              <label htmlFor="job-dependencies">Wait for jobs <span>Optional · all must succeed</span></label>
+              <select id="job-dependencies" multiple value={dependencyIDs} onChange={(event) => setDependencyIDs(Array.from(event.target.selectedOptions, (option) => option.value))} size={Math.min(5, Math.max(2, jobs.filter((job) => job.schedule_type === "one_time" && job.id !== editingJobId).length))}>
+                {jobs.filter((job) => job.schedule_type === "one_time" && job.status !== "failed" && job.id !== editingJobId).map((job) => <option key={job.id} value={job.id}>{job.name} · {job.status}</option>)}
+              </select>
+              <p className="payload-help">Use Ctrl (Windows) or Command (Mac) to select multiple prerequisites. A failed prerequisite fails the waiting job.</p>
+            </>}
+
             {scheduleType === "recurring" && <>
               <label htmlFor="interval-minutes">Repeat every (minutes)</label>
               <input id="interval-minutes" type="number" min={1} max={43200} step={1} value={intervalMinutes} onChange={(event) => setIntervalMinutes(event.target.value)} required />
@@ -342,8 +373,8 @@ function App() {
             {successMessage && <p className="form-message success-message" role="status">{successMessage}</p>}
 
             <div className="form-actions">
-              <button className="primary-button" type="submit" disabled={submitting}>
-                {submitting ? "Saving…" : editingJobId ? "Save changes" : "Create job"}
+              <button className="primary-button" type="submit" disabled={submitting || dependencyLoading}>
+                {submitting ? "Saving…" : dependencyLoading ? "Loading dependencies…" : editingJobId ? "Save changes" : "Create job"}
               </button>
               {editingJobId && <button className="secondary-button" type="button" onClick={clearForm} disabled={submitting}>Cancel</button>}
             </div>

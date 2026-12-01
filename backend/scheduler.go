@@ -52,6 +52,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 }
 
 func (s *Scheduler) runOnce(ctx context.Context) {
+	if err := s.failJobsWithFailedDependencies(ctx); err != nil {
+		log.Printf("Scheduler could not fail dependency-blocked jobs: %v", err)
+	}
 	if err := s.recoverExpiredJobs(ctx); err != nil {
 		log.Printf("Scheduler could not recover expired jobs: %v", err)
 	}
@@ -61,6 +64,19 @@ func (s *Scheduler) runOnce(ctx context.Context) {
 	if err := s.publishOutbox(ctx); err != nil {
 		log.Printf("Scheduler could not publish queued jobs: %v", err)
 	}
+}
+
+func (s *Scheduler) failJobsWithFailedDependencies(ctx context.Context) error {
+	_, err := s.db.Exec(ctx, `
+		UPDATE jobs AS child
+		SET status = 'failed', finished_at = CURRENT_TIMESTAMP,
+		    last_error = 'a prerequisite job failed', updated_at = CURRENT_TIMESTAMP
+		WHERE child.status = 'pending'
+		  AND EXISTS (
+			SELECT 1 FROM job_dependencies d JOIN jobs prerequisite ON prerequisite.id = d.depends_on_job_id
+			WHERE d.job_id = child.id AND prerequisite.status IN ('failed')
+		  )`)
+	return err
 }
 
 // enqueueDueJobs changes pending jobs to queued and writes their dispatch event
@@ -79,6 +95,10 @@ func (s *Scheduler) enqueueDueJobs(ctx context.Context) error {
 			FROM jobs
 			WHERE status = 'pending'
 			  AND COALESCE(retry_at, run_at) <= CURRENT_TIMESTAMP
+			  AND NOT EXISTS (
+				SELECT 1 FROM job_dependencies d JOIN jobs prerequisite ON prerequisite.id = d.depends_on_job_id
+				WHERE d.job_id = jobs.id AND prerequisite.status <> 'succeeded'
+			  )
 			ORDER BY COALESCE(retry_at, run_at), run_at, id
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED

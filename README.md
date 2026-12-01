@@ -13,6 +13,7 @@ Go, React, TypeScript, PostgreSQL and Redis.
 - Concurrent worker pool with execution timeouts, retries, and stale-worker recovery
 - Worker heartbeats and live worker status monitoring in the dashboard
 - Per-attempt execution history
+- Job dependency graphs with cycle prevention and prerequisite-aware dispatch
 
 ## Prerequisites
 
@@ -84,6 +85,8 @@ lease and retries it when attempts remain.
   `schedule_type`, `interval_seconds`, `payload`, `run_at`, or `max_attempts`).
 - `DELETE /api/v1/jobs/{id}` deletes a job and returns `204 No Content`.
 - `GET /api/v1/jobs/{id}/runs` returns up to 100 recent execution attempts.
+- `GET /api/v1/jobs/{id}/dependencies` lists prerequisite job IDs.
+- `PUT /api/v1/jobs/{id}/dependencies` replaces a pending one-time job prerequisite list. The graph rejects cycles; dependent jobs run after every prerequisite succeeds.
 - `GET /api/v1/workers` lists worker status, current job, and last heartbeat.
 
 Item endpoints return `404 Not Found` when the job ID does not exist. Updates
@@ -101,6 +104,5 @@ npm run dev
 
 ## Roadmap
 
-- Workflow dependencies (DAG)
 - Authentication and role-based access
 - Deployment and GitHub documentation
