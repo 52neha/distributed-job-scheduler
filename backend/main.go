@@ -100,12 +100,13 @@ func main() {
 	go scheduler.Run(serviceCtx)
 	for workerIndex := 0; workerIndex < workerCount; workerIndex++ {
 		consumer := fmt.Sprintf("worker-%d-%d", os.Getpid(), workerIndex+1)
-		worker := &Worker{db: db, queue: queue, consumer: consumer}
+		worker := &Worker{db: db, queue: queue, consumer: consumer, processID: os.Getpid()}
 		go worker.Run(serviceCtx)
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler)
+	mux.HandleFunc("GET /api/v1/workers", listWorkersHandler(db))
 	mux.HandleFunc("POST /api/v1/jobs", createJobHandler(db))
 	mux.HandleFunc("GET /api/v1/jobs", listJobsHandler(db))
 	mux.HandleFunc("GET /api/v1/jobs/{id}", getJobHandler(db))

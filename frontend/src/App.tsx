@@ -38,6 +38,16 @@ interface JobRun {
   error?: string;
 }
 
+interface Worker {
+  worker_id: string;
+  hostname: string;
+  process_id: number;
+  status: "idle" | "running" | "stale" | "stopped";
+  current_job_id?: string;
+  started_at: string;
+  last_seen_at: string;
+}
+
 function formatDate(value?: string) {
   if (!value) return "Not scheduled";
   const date = new Date(value);
@@ -81,6 +91,9 @@ function App() {
   const [runsByJob, setRunsByJob] = useState<Record<string, JobRun[]>>({});
   const [historyLoading, setHistoryLoading] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState("");
+  const [workers, setWorkers] = useState<Worker[]>([]);
+  const [workersLoading, setWorkersLoading] = useState(true);
+  const [workersError, setWorkersError] = useState("");
 
   const loadJobs = useCallback(async () => {
     setJobsLoading(true);
@@ -93,6 +106,19 @@ function App() {
       setJobsError(error instanceof Error ? error.message : "Could not load jobs.");
     } finally {
       setJobsLoading(false);
+    }
+  }, []);
+
+  const loadWorkers = useCallback(async () => {
+    try {
+      const response = await fetch("/api/v1/workers");
+      if (!response.ok) throw new Error(await responseError(response));
+      setWorkers(await response.json() as Worker[]);
+      setWorkersError("");
+    } catch (error) {
+      setWorkersError(error instanceof Error ? error.message : "Could not load workers.");
+    } finally {
+      setWorkersLoading(false);
     }
   }, []);
 
@@ -118,6 +144,12 @@ function App() {
     void loadJobs();
     return () => { active = false; };
   }, [loadJobs]);
+
+  useEffect(() => {
+    void loadWorkers();
+    const interval = window.setInterval(() => void loadWorkers(), 5_000);
+    return () => window.clearInterval(interval);
+  }, [loadWorkers]);
 
   function clearForm() {
     setEditingJobId(null);
@@ -251,6 +283,21 @@ function App() {
           <div><span className="connection-label">API connection</span><strong>{health ? health.status : healthError || "Checking…"}</strong></div>
           {health && <span className="connection-service">{health.service}</span>}
         </div>
+      </section>
+
+      <section className="panel workers-panel" aria-label="Worker monitoring">
+        <div className="panel-heading workers-heading">
+          <div><p className="eyebrow">LIVE WORKER POOL</p><h2>Workers <span className="job-count">{workers.length}</span></h2></div>
+          <button className="secondary-button" type="button" onClick={() => void loadWorkers()} disabled={workersLoading}><span aria-hidden="true">↻</span>{workersLoading ? "Loading…" : "Refresh"}</button>
+        </div>
+        {workersError ? <p className="workers-error" role="alert">{workersError}</p> : workers.length === 0 ?
+          <p className="workers-empty">{workersLoading ? "Loading worker status…" : "No workers have reported yet. Start the Go API to see its worker pool."}</p> :
+          <div className="worker-list" aria-live="polite">{workers.map((worker) => <article className="worker-card" key={worker.worker_id}>
+            <div className="worker-card-heading"><strong>{worker.worker_id}</strong><span className={`status-badge status-${worker.status}`}>{worker.status}</span></div>
+            <p>{worker.hostname} · PID {worker.process_id}</p>
+            {worker.current_job_id && <p className="worker-job">Job <code>{worker.current_job_id}</code></p>}
+            <small>Last seen {formatDate(worker.last_seen_at)}</small>
+          </article>)}</div>}
       </section>
 
       <section className="workspace" aria-label="Job management">

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,15 +19,22 @@ import (
 )
 
 const (
-	jobExecutionTimeout = 30 * time.Second
-	streamReadBlock     = 2 * time.Second
-	streamClaimBatch    = int64(10)
+	jobExecutionTimeout     = 30 * time.Second
+	streamReadBlock         = 2 * time.Second
+	streamClaimBatch        = int64(10)
+	workerHeartbeatInterval = 5 * time.Second
 )
 
 type Worker struct {
-	db       *pgxpool.Pool
-	queue    *redis.Client
-	consumer string
+	db           *pgxpool.Pool
+	queue        *redis.Client
+	consumer     string
+	processID    int
+	mu           sync.RWMutex
+	hostname     string
+	status       string
+	currentJobID string
+	startedAt    time.Time
 }
 
 type logJobPayload struct {
@@ -49,6 +58,34 @@ func ensureWorkerGroup(ctx context.Context, queue *redis.Client) error {
 }
 
 func (w *Worker) Run(ctx context.Context) {
+	hostname, err := os.Hostname()
+	if err != nil || hostname == "" {
+		hostname = "unknown"
+	}
+	w.mu.Lock()
+	w.hostname = hostname
+	if w.processID == 0 {
+		w.processID = os.Getpid()
+	}
+	w.status = "idle"
+	w.currentJobID = ""
+	w.startedAt = time.Now().UTC()
+	w.mu.Unlock()
+	w.writeHeartbeat(ctx)
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		ticker := time.NewTicker(workerHeartbeatInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				w.writeHeartbeat(ctx)
+			}
+		}
+	}()
 	log.Printf("Worker %s started", w.consumer)
 	for ctx.Err() == nil {
 		if err := w.reclaimPending(ctx); err != nil && !errors.Is(err, context.Canceled) {
@@ -78,7 +115,35 @@ func (w *Worker) Run(ctx context.Context) {
 			}
 		}
 	}
+	<-heartbeatDone
+	w.setState("stopped", "")
+	stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	w.writeHeartbeat(stopCtx)
 	log.Printf("Worker %s stopped", w.consumer)
+}
+
+func (w *Worker) setState(status, jobID string) {
+	w.mu.Lock()
+	w.status = status
+	w.currentJobID = jobID
+	w.mu.Unlock()
+}
+
+func (w *Worker) writeHeartbeat(ctx context.Context) {
+	w.mu.RLock()
+	hostname, processID, status, jobID, startedAt := w.hostname, w.processID, w.status, w.currentJobID, w.startedAt
+	w.mu.RUnlock()
+	_, err := w.db.Exec(ctx, `
+		INSERT INTO worker_heartbeats (worker_id, hostname, process_id, status, current_job_id, started_at, last_seen_at)
+		VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid, $6, CURRENT_TIMESTAMP)
+		ON CONFLICT (worker_id) DO UPDATE SET hostname = EXCLUDED.hostname,
+		 process_id = EXCLUDED.process_id, status = EXCLUDED.status,
+		 current_job_id = EXCLUDED.current_job_id, started_at = EXCLUDED.started_at,
+		 last_seen_at = CURRENT_TIMESTAMP`, w.consumer, hostname, processID, status, jobID, startedAt)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		log.Printf("Worker %s could not update heartbeat: %v", w.consumer, err)
+	}
 }
 
 func (w *Worker) reclaimPending(ctx context.Context) error {
@@ -123,6 +188,14 @@ func (w *Worker) processMessage(ctx context.Context, message redis.XMessage) {
 		w.ack(ctx, message.ID)
 		return
 	}
+	w.setState("running", job.ID)
+	w.writeHeartbeat(ctx)
+	defer func() {
+		w.setState("idle", "")
+		if ctx.Err() == nil {
+			w.writeHeartbeat(ctx)
+		}
+	}()
 
 	executionCtx, cancel := context.WithTimeout(ctx, jobExecutionTimeout)
 	output, runErr := executeJob(executionCtx, job)

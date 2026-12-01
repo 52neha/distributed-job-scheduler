@@ -133,6 +133,18 @@ button:disabled { cursor: wait; opacity: 0.68; }
   gap: 18px;
 }
 
+.workers-panel { margin-bottom: 18px; padding: 20px 22px; }
+.workers-heading { margin-bottom: 14px; }
+.worker-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.worker-card { min-width: 0; padding: 12px 13px; border: 1px solid #e7ebf3; border-radius: 11px; background: #fbfcff; }
+.worker-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.worker-card-heading strong { overflow: hidden; color: #34445e; font-size: 12px; text-overflow: ellipsis; }
+.worker-card p { margin: 8px 0 0; color: #78869b; font-size: 11px; }
+.worker-card small { display: block; margin-top: 8px; color: #98a3b4; font-size: 10px; }
+.worker-card .worker-job code { overflow-wrap: anywhere; }
+.workers-empty, .workers-error { margin: 0; color: #8491a5; font-size: 12px; }
+.workers-error { color: #b42318; }
+
 .panel {
   overflow: hidden;
   border: 1px solid #e0e7f1;
@@ -273,6 +285,9 @@ button:disabled { cursor: wait; opacity: 0.68; }
 .status-running { background: #e8f0ff; color: #315eb8; }
 .status-succeeded, .status-completed { background: #e5f7ed; color: #16734b; }
 .status-failed { background: #ffebeb; color: #b42318; }
+.status-idle { background: #e5f7ed; color: #16734b; }
+.status-stale { background: #fff0e6; color: #a44908; }
+.status-stopped { background: #edf0f4; color: #68758a; }
 .job-description { margin: 7px 0 11px; color: #7a879a; font-size: 12px; }
 .job-meta { display: flex; flex-wrap: wrap; gap: 7px 16px; color: #8793a5; font-size: 10px; text-transform: capitalize; }
 .job-id { display: inline-block; max-width: 100%; overflow: hidden; margin-top: 9px; color: #9aa5b5; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }

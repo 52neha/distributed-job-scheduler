@@ -11,6 +11,7 @@ Go, React, TypeScript, PostgreSQL and Redis.
 - Interval-based recurring jobs (one minute to thirty days)
 - PostgreSQL outbox and Redis Streams dispatch
 - Concurrent worker pool with execution timeouts, retries, and stale-worker recovery
+- Worker heartbeats and live worker status monitoring in the dashboard
 - Per-attempt execution history
 
 ## Prerequisites
@@ -40,7 +41,7 @@ Health endpoint: http://localhost:8080/api/health
 
 The API applies versioned SQL files from `migrations/` at startup. Existing
 recurring jobs without a stored interval are migrated to a five-minute
-interval. `WORKER_CONCURRENCY` defaults to 3 and can be set from 1 to 32.
+interval. `WORKER_CONCURRENCY` defaults to 3 and can be set from 1 to 32. Workers report heartbeats every five seconds. The dashboard marks a worker stale after 15 seconds without a heartbeat; graceful shutdowns are recorded as stopped.
 
 ## Scheduling and Job Payloads
 
@@ -83,6 +84,7 @@ lease and retries it when attempts remain.
   `schedule_type`, `interval_seconds`, `payload`, `run_at`, or `max_attempts`).
 - `DELETE /api/v1/jobs/{id}` deletes a job and returns `204 No Content`.
 - `GET /api/v1/jobs/{id}/runs` returns up to 100 recent execution attempts.
+- `GET /api/v1/workers` lists worker status, current job, and last heartbeat.
 
 Item endpoints return `404 Not Found` when the job ID does not exist. Updates
 validate names, schedule types, and JSON payloads using the job creation rules.
@@ -100,6 +102,5 @@ npm run dev
 ## Roadmap
 
 - Workflow dependencies (DAG)
-- Worker monitoring and heartbeats
 - Authentication and role-based access
 - Deployment and GitHub documentation
