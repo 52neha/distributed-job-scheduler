@@ -36,6 +36,14 @@ button:disabled { cursor: wait; opacity: 0.68; }
   padding: 0 0 22px;
   border-bottom: 1px solid #e1e7f0;
 }
+.topbar-actions { display: inline-flex; align-items: center; gap: 10px; }
+.auth-shell { display: grid; min-height: 100vh; place-items: center; }
+.auth-panel { width: min(440px, 100%); padding: 30px; }
+.auth-brand { margin-bottom: 32px; }
+.auth-panel h1 { margin: 0; color: #15233b; font-family: "Manrope", sans-serif; font-size: 25px; letter-spacing: -0.045em; }
+.auth-form { margin-top: 22px; }
+.auth-form .primary-button { width: 100%; }
+.auth-switch { margin-top: 18px; }
 
 .brand {
   display: inline-flex;
@@ -324,6 +332,9 @@ button:disabled { cursor: wait; opacity: 0.68; }
 
 @media (max-width: 440px) {
   .environment { padding: 7px 8px; font-size: 8px; }
+  .topbar-actions { gap: 6px; }
+  .topbar-actions .secondary-button { padding: 0 8px; font-size: 10px; }
+  .auth-panel { padding: 22px; }
   .brand small { font-size: 10px; }
   .create-panel, .jobs-panel { padding: 18px; }
   .footer { flex-direction: column; }

@@ -7,6 +7,13 @@ interface HealthResponse {
   message: string;
 }
 
+interface AuthUser {
+  id: string;
+  email: string;
+  role: "admin" | "member";
+  created_at: string;
+}
+
 interface Job {
   id: string;
   name: string;
@@ -71,6 +78,13 @@ async function responseError(response: Response) {
 }
 
 function App() {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState("");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState("");
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -143,15 +157,56 @@ function App() {
       }
     }
     void loadHealth();
-    void loadJobs();
+    if (user) void loadJobs();
     return () => { active = false; };
-  }, [loadJobs]);
+  }, [loadJobs, user]);
 
   useEffect(() => {
+    if (!user || user.role !== "admin") return;
     void loadWorkers();
     const interval = window.setInterval(() => void loadWorkers(), 5_000);
     return () => window.clearInterval(interval);
-  }, [loadWorkers]);
+  }, [loadWorkers, user]);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/auth/me", { credentials: "include" })
+      .then(async (response) => {
+        if (response.ok && active) setUser(await response.json() as AuthUser);
+      })
+      .catch(() => {})
+      .finally(() => { if (active) setAuthLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setAuthSubmitting(true);
+    setAuthError("");
+    try {
+      const response = await fetch(`/api/auth/${authMode}`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: authEmail, password: authPassword }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      setUser(await response.json() as AuthUser);
+      setAuthPassword("");
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Could not sign in.");
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
+  async function logout() {
+    await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
+    setUser(null);
+    setJobs([]);
+    setWorkers([]);
+    setAuthMode("login");
+  }
 
   function clearForm() {
     setEditingJobId(null);
@@ -285,6 +340,30 @@ function App() {
     }
   }
 
+  if (authLoading) return <main className="app auth-shell"><div className="panel auth-panel"><p className="eyebrow">ORBIT SCHEDULER</p><h1>Checking your session…</h1></div></main>;
+
+  if (!user) return (
+    <main className="app auth-shell">
+      <section className="panel auth-panel">
+        <a className="brand auth-brand" href="/" aria-label="Orbit Scheduler home"><span className="brand-mark" aria-hidden="true">O</span><span><strong>Orbit Scheduler</strong><small>Distributed job orchestration</small></span></a>
+        <p className="eyebrow">{authMode === "login" ? "WELCOME BACK" : "CREATE AN ACCOUNT"}</p>
+        <h1>{authMode === "login" ? "Sign in to your workspace" : "Join Orbit Scheduler"}</h1>
+        <p className="welcome-copy">{authMode === "register" ? "The first account gets the admin role. New accounts are members." : "Your jobs are private to your account."}</p>
+        <form className="job-form auth-form" onSubmit={handleAuthSubmit}>
+          <label htmlFor="auth-email">Email</label>
+          <input id="auth-email" type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} required maxLength={254} />
+          <label htmlFor="auth-password">Password</label>
+          <input id="auth-password" type="password" autoComplete={authMode === "login" ? "current-password" : "new-password"} value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} required minLength={authMode === "register" ? 10 : undefined} maxLength={72} />
+          {authError && <p className="form-message error-message" role="alert">{authError}</p>}
+          <button className="primary-button" type="submit" disabled={authSubmitting}>{authSubmitting ? "Please wait…" : authMode === "login" ? "Sign in" : "Create account"}</button>
+        </form>
+        <button className="text-button auth-switch" type="button" onClick={() => { setAuthMode(authMode === "login" ? "register" : "login"); setAuthError(""); }}>
+          {authMode === "login" ? "Need an account? Register" : "Already registered? Sign in"}
+        </button>
+      </section>
+    </main>
+  );
+
   return (
     <main className="app">
       <header className="topbar">
@@ -292,7 +371,7 @@ function App() {
           <span className="brand-mark" aria-hidden="true">O</span>
           <span><strong>Orbit Scheduler</strong><small>Distributed job orchestration</small></span>
         </a>
-        <div className="environment"><span className="environment-dot" />LOCAL DEVELOPMENT</div>
+        <div className="topbar-actions"><span className="environment"><span className="environment-dot" />{user.role.toUpperCase()}</span><button className="secondary-button" type="button" onClick={() => void logout()}>Sign out</button></div>
       </header>
 
       <section className="welcome">
@@ -308,7 +387,7 @@ function App() {
         </div>
       </section>
 
-      <section className="panel workers-panel" aria-label="Worker monitoring">
+      {user.role === "admin" && <section className="panel workers-panel" aria-label="Worker monitoring">
         <div className="panel-heading workers-heading">
           <div><p className="eyebrow">LIVE WORKER POOL</p><h2>Workers <span className="job-count">{workers.length}</span></h2></div>
           <button className="secondary-button" type="button" onClick={() => void loadWorkers()} disabled={workersLoading}><span aria-hidden="true">↻</span>{workersLoading ? "Loading…" : "Refresh"}</button>
@@ -321,7 +400,7 @@ function App() {
             {worker.current_job_id && <p className="worker-job">Job <code>{worker.current_job_id}</code></p>}
             <small>Last seen {formatDate(worker.last_seen_at)}</small>
           </article>)}</div>}
-      </section>
+      </section>}
 
       <section className="workspace" aria-label="Job management">
         <section className="panel create-panel">
