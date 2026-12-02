@@ -14,6 +14,7 @@ Go, React, TypeScript, PostgreSQL and Redis.
 - Worker heartbeats and live worker status monitoring in the dashboard
 - Per-attempt execution history
 - Job dependency graphs with cycle prevention and prerequisite-aware dispatch
+- Email and password accounts with expiring server-side sessions and admin/member roles
 
 ## Prerequisites
 
@@ -39,6 +40,8 @@ go run ./backend
 ```
 
 Health endpoint: http://localhost:8080/api/health
+
+Register from the dashboard. The first account is an administrator; later accounts are members. Members can access only their own jobs, while administrators can access all jobs and worker monitoring. Passwords are stored as salted PBKDF2-SHA256 hashes, and sessions expire after seven days. Set `$env:COOKIE_SECURE="true"` when serving over HTTPS.
 
 The API applies versioned SQL files from `migrations/` at startup. Existing
 recurring jobs without a stored interval are migrated to a five-minute
@@ -76,7 +79,14 @@ backoff (from five seconds up to five minutes). A worker that does not finish
 within 30 seconds is stopped; the scheduler reclaims an expired 45-second
 lease and retries it when attempts remain.
 
-## Job API
+## Authentication and Job API
+
+- `POST /api/auth/register` creates an account and session.
+- `POST /api/auth/login` creates a session.
+- `GET /api/auth/me` returns the signed-in user.
+- `POST /api/auth/logout` revokes the current session.
+
+All job and worker endpoints require a signed-in session. Job data is scoped to its owner; administrators can access all jobs and worker status.
 
 - `POST /api/v1/jobs` creates a job.
 - `GET /api/v1/jobs` lists jobs.
