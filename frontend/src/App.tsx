@@ -55,6 +55,15 @@ interface Worker {
   last_seen_at: string;
 }
 
+type AppPage = "overview" | "jobs" | "create" | "workflows" | "workers";
+
+const appPages: AppPage[] = ["overview", "jobs", "create", "workflows", "workers"];
+
+function getPageFromHash(): AppPage {
+  const page = window.location.hash.replace(/^#\/?/, "") as AppPage;
+  return appPages.includes(page) ? page : "overview";
+}
+
 function formatDate(value?: string) {
   if (!value) return "Not scheduled";
   const date = new Date(value);
@@ -77,7 +86,77 @@ async function responseError(response: Response) {
   return text.trim() || `Request failed (${response.status}).`;
 }
 
+function WorkflowPage({ jobs }: { jobs: Job[] }) {
+  const candidates = jobs.filter((job) => job.schedule_type === "one_time" && job.status !== "failed");
+  const children = jobs.filter((job) => job.schedule_type === "one_time" && job.status === "pending");
+  const [jobID, setJobID] = useState("");
+  const [dependencyIDs, setDependencyIDs] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    if (!children.some((job) => job.id === jobID)) setJobID(children[0]?.id ?? "");
+  }, [children, jobID]);
+
+  useEffect(() => {
+    if (!jobID) { setDependencyIDs([]); return; }
+    let active = true;
+    setLoading(true);
+    setError("");
+    void fetch(`/api/v1/jobs/${jobID}/dependencies`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await responseError(response));
+        const ids = await response.json() as string[];
+        if (active) setDependencyIDs(ids);
+      })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : "Could not load dependencies."); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [jobID]);
+
+  async function saveWorkflow(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const response = await fetch(`/api/v1/jobs/${jobID}/dependencies`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ depends_on_job_ids: dependencyIDs }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      setMessage("Workflow dependencies saved.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not save workflow.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <section className="panel workflow-panel">
+    <div className="panel-heading"><div><p className="eyebrow">DEPENDENCY GRAPH</p><h2>Job workflows</h2></div></div>
+    {children.length === 0 ? <div className="empty-state"><strong>No pending one-time jobs</strong><p>Create a pending one-time job to add workflow dependencies.</p></div> : <form className="job-form" onSubmit={saveWorkflow}>
+      <label htmlFor="workflow-job">Job that waits</label>
+      <select id="workflow-job" value={jobID} onChange={(event) => setJobID(event.target.value)}>
+        {children.map((job) => <option key={job.id} value={job.id}>{job.name}</option>)}
+      </select>
+      <label htmlFor="workflow-dependencies">Prerequisites <span>Every selected job must succeed first</span></label>
+      <select id="workflow-dependencies" multiple value={dependencyIDs} onChange={(event) => setDependencyIDs(Array.from(event.target.selectedOptions, (option) => option.value))} size={Math.min(7, Math.max(3, candidates.length))} disabled={loading}>
+        {candidates.filter((job) => job.id !== jobID).map((job) => <option key={job.id} value={job.id}>{job.name} · {job.status}</option>)}
+      </select>
+      <p className="payload-help">Select multiple prerequisites with Ctrl (Windows) or Command (Mac). The scheduler releases this job after all selected prerequisites succeed. A failed prerequisite fails this job.</p>
+      {error && <p className="form-message error-message" role="alert">{error}</p>}
+      {message && <p className="form-message success-message" role="status">{message}</p>}
+      <button className="primary-button workflow-save" type="submit" disabled={saving || loading}>{saving ? "Saving…" : loading ? "Loading…" : "Save dependencies"}</button>
+    </form>}
+  </section>;
+}
+
 function App() {
+  const [page, setPage] = useState<AppPage>(getPageFromHash);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
@@ -105,11 +184,21 @@ function App() {
   const [runsByJob, setRunsByJob] = useState<Record<string, JobRun[]>>({});
   const [historyLoading, setHistoryLoading] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState("");
-  const [dependencyIDs, setDependencyIDs] = useState<string[]>([]);
-  const [dependencyLoading, setDependencyLoading] = useState(false);
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [workersLoading, setWorkersLoading] = useState(true);
   const [workersError, setWorkersError] = useState("");
+
+  useEffect(() => {
+    const syncPage = () => setPage(getPageFromHash());
+    window.addEventListener("hashchange", syncPage);
+    return () => window.removeEventListener("hashchange", syncPage);
+  }, []);
+
+  function navigatePage(nextPage: AppPage) {
+    if (nextPage === "workers" && user?.role !== "admin") return;
+    window.location.hash = `/${nextPage}`;
+    setPage(nextPage);
+  }
 
   const loadJobs = useCallback(async () => {
     setJobsLoading(true);
@@ -217,8 +306,6 @@ function App() {
     setRunAt(toLocalDateTime());
     setPayloadText('{"type":"log","message":"Job ran"}');
     setMaxAttempts("3");
-    setDependencyIDs([]);
-    setDependencyLoading(false);
     setFormError("");
   }
 
@@ -231,18 +318,9 @@ function App() {
     setRunAt(toLocalDateTime(job.run_at));
     setPayloadText(JSON.stringify(job.payload ?? {}, null, 2));
     setMaxAttempts(String(job.max_attempts));
-    setDependencyIDs([]);
-    setDependencyLoading(true);
-    void fetch(`/api/v1/jobs/${job.id}/dependencies`)
-      .then(async (response) => {
-        if (!response.ok) throw new Error(await responseError(response));
-        setDependencyIDs(await response.json() as string[]);
-      })
-      .catch((error) => setFormError(error instanceof Error ? error.message : "Could not load dependencies."))
-      .finally(() => setDependencyLoading(false));
     setFormError("");
     setSuccessMessage("");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    navigatePage("create");
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -280,19 +358,10 @@ function App() {
       );
       if (!response.ok) throw new Error(await responseError(response));
       const wasEditing = Boolean(editingJobId);
-      const savedJob = await response.json() as Job;
-      const dependenciesCanChange = !editingJobId || jobs.find((job) => job.id === editingJobId)?.status === "pending";
-      if (dependenciesCanChange && scheduleType === "one_time") {
-        const dependencyResponse = await fetch(`/api/v1/jobs/${savedJob.id}/dependencies`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ depends_on_job_ids: dependencyIDs }),
-        });
-        if (!dependencyResponse.ok) throw new Error(`Job saved, but dependencies were not saved: ${await responseError(dependencyResponse)}`);
-      }
       clearForm();
       setSuccessMessage(wasEditing ? "Job updated." : "Job created and queued for its scheduled time.");
       await loadJobs();
+      navigatePage("jobs");
     } catch (error) {
       setFormError(error instanceof Error ? error.message : "Could not save the job.");
     } finally {
@@ -374,10 +443,16 @@ function App() {
         <div className="topbar-actions"><span className="environment"><span className="environment-dot" />{user.role.toUpperCase()}</span><button className="secondary-button" type="button" onClick={() => void logout()}>Sign out</button></div>
       </header>
 
-      <section className="welcome">
+      <nav className="page-nav" aria-label="Main navigation">
+        {(["overview", "jobs", "create", "workflows", ...(user.role === "admin" ? ["workers"] : [])] as AppPage[]).map((item) => <button key={item} type="button" className={page === item ? "page-nav-link active" : "page-nav-link"} onClick={() => { if (item === "create") { clearForm(); setSuccessMessage(""); } navigatePage(item); }}>
+          {item === "create" ? "+ New job" : item === "overview" ? "Overview" : item === "jobs" ? "Jobs" : item === "workflows" ? "Workflows" : "Workers"}
+        </button>)}
+      </nav>
+
+      {page === "overview" && <section className="welcome">
         <div>
           <p className="eyebrow">SCHEDULER OVERVIEW</p>
-          <h1>Jobs, all in one place.</h1>
+          <h1>Your scheduler at a glance.</h1>
           <p className="welcome-copy">Create, schedule, and review background work.</p>
         </div>
         <div className="connection-card">
@@ -385,9 +460,18 @@ function App() {
           <div><span className="connection-label">API connection</span><strong>{health ? health.status : healthError || "Checking…"}</strong></div>
           {health && <span className="connection-service">{health.service}</span>}
         </div>
-      </section>
+      </section>}
 
-      {user.role === "admin" && <section className="panel workers-panel" aria-label="Worker monitoring">
+      {page !== "overview" && <section className="page-title"><p className="eyebrow">ORBIT SCHEDULER</p><h1>{page === "jobs" ? "Jobs" : page === "create" ? (editingJobId ? "Edit job" : "Create a job") : page === "workflows" ? "Workflows" : "Workers"}</h1><p>{page === "jobs" ? "Review status, schedules, and execution history." : page === "create" ? "Define the task and when it should run." : page === "workflows" ? "Set prerequisites and control job order." : "Monitor worker health and current activity."}</p></section>}
+
+      {page === "overview" && <section className="overview-grid" aria-label="Scheduler summary">
+        <article className="overview-card"><span>Total jobs</span><strong>{jobs.length}</strong><small>Across one-time and recurring schedules</small></article>
+        <article className="overview-card"><span>Running</span><strong>{jobs.filter((job) => job.status === "running").length}</strong><small>Currently executing</small></article>
+        <article className="overview-card"><span>Waiting</span><strong>{jobs.filter((job) => job.status === "pending" || job.status === "queued").length}</strong><small>Pending or queued jobs</small></article>
+        <article className="overview-card"><span>Failed</span><strong>{jobs.filter((job) => job.status === "failed").length}</strong><small>Jobs needing attention</small></article>
+      </section>}
+
+      {page === "workers" && user.role === "admin" && <section className="panel workers-panel" aria-label="Worker monitoring">
         <div className="panel-heading workers-heading">
           <div><p className="eyebrow">LIVE WORKER POOL</p><h2>Workers <span className="job-count">{workers.length}</span></h2></div>
           <button className="secondary-button" type="button" onClick={() => void loadWorkers()} disabled={workersLoading}><span aria-hidden="true">↻</span>{workersLoading ? "Loading…" : "Refresh"}</button>
@@ -402,8 +486,10 @@ function App() {
           </article>)}</div>}
       </section>}
 
-      <section className="workspace" aria-label="Job management">
-        <section className="panel create-panel">
+      {page === "workflows" && <WorkflowPage jobs={jobs} />}
+
+      {(page === "create" || page === "jobs") && <section className="workspace single-page" aria-label={page === "create" ? "Create or edit a job" : "Job list"}>
+        {page === "create" && <section className="panel create-panel">
           <div className="panel-heading">
             <div>
               <p className="eyebrow">{editingJobId ? "EDIT JOB" : "NEW JOB"}</p>
@@ -425,14 +511,6 @@ function App() {
               <option value="recurring">Repeat at an interval</option>
             </select>
 
-            {scheduleType === "one_time" && (!editingJobId || jobs.find((job) => job.id === editingJobId)?.status === "pending") && <>
-              <label htmlFor="job-dependencies">Wait for jobs <span>Optional · all must succeed</span></label>
-              <select id="job-dependencies" multiple value={dependencyIDs} onChange={(event) => setDependencyIDs(Array.from(event.target.selectedOptions, (option) => option.value))} size={Math.min(5, Math.max(2, jobs.filter((job) => job.schedule_type === "one_time" && job.id !== editingJobId).length))}>
-                {jobs.filter((job) => job.schedule_type === "one_time" && job.status !== "failed" && job.id !== editingJobId).map((job) => <option key={job.id} value={job.id}>{job.name} · {job.status}</option>)}
-              </select>
-              <p className="payload-help">Use Ctrl (Windows) or Command (Mac) to select multiple prerequisites. A failed prerequisite fails the waiting job.</p>
-            </>}
-
             {scheduleType === "recurring" && <>
               <label htmlFor="interval-minutes">Repeat every (minutes)</label>
               <input id="interval-minutes" type="number" min={1} max={43200} step={1} value={intervalMinutes} onChange={(event) => setIntervalMinutes(event.target.value)} required />
@@ -452,28 +530,29 @@ function App() {
             {successMessage && <p className="form-message success-message" role="status">{successMessage}</p>}
 
             <div className="form-actions">
-              <button className="primary-button" type="submit" disabled={submitting || dependencyLoading}>
-                {submitting ? "Saving…" : dependencyLoading ? "Loading dependencies…" : editingJobId ? "Save changes" : "Create job"}
+              <button className="primary-button" type="submit" disabled={submitting}>
+                {submitting ? "Saving…" : editingJobId ? "Save changes" : "Create job"}
               </button>
               {editingJobId && <button className="secondary-button" type="button" onClick={clearForm} disabled={submitting}>Cancel</button>}
             </div>
           </form>
-        </section>
+        </section>}
 
-        <section className="panel jobs-panel">
+        {page === "jobs" && <section className="panel jobs-panel">
           <div className="panel-heading jobs-heading">
             <div><p className="eyebrow">POSTGRESQL + REDIS WORKERS</p><h2>Your jobs <span className="job-count">{jobs.length}</span></h2></div>
             <button className="secondary-button" type="button" onClick={() => void loadJobs()} disabled={jobsLoading}>
               <span aria-hidden="true">↻</span>{jobsLoading ? "Loading…" : "Refresh"}
             </button>
           </div>
+          {successMessage && <p className="form-message success-message" role="status">{successMessage}</p>}
 
           {jobsError ? (
             <div className="empty-state error-state" role="alert"><strong>Couldn’t load jobs</strong><p>{jobsError}</p><button className="secondary-button" type="button" onClick={() => void loadJobs()}>Try again</button></div>
           ) : jobsLoading && jobs.length === 0 ? (
             <div className="empty-state"><span className="empty-orbit" aria-hidden="true">◌</span><p>Loading jobs from the API…</p></div>
           ) : jobs.length === 0 ? (
-            <div className="empty-state"><span className="empty-orbit" aria-hidden="true">◌</span><strong>No jobs yet</strong><p>Create your first job with the form.</p></div>
+            <div className="empty-state"><span className="empty-orbit" aria-hidden="true">◌</span><strong>No jobs yet</strong><p>Create your first scheduled job.</p><button className="primary-button" type="button" onClick={() => navigatePage("create")}>Create a job</button></div>
           ) : (
             <div className="job-list" aria-live="polite">
               {jobs.map((job) => {
@@ -515,8 +594,8 @@ function App() {
               })}
             </div>
           )}
-        </section>
-      </section>
+        </section>}
+      </section>}
 
       <footer className="footer"><span>Orbit Scheduler</span><span>Go API · PostgreSQL · Redis Streams</span></footer>
     </main>
