@@ -6,7 +6,7 @@ Go, React, TypeScript, PostgreSQL and Redis.
 
 ## Current Features
 
-- React and TypeScript dashboard for creating, editing, listing, and deleting jobs
+- React and TypeScript dashboard with separate overview, jobs, job editor, workflow, and worker pages
 - Go REST API backed by PostgreSQL
 - Interval-based recurring jobs (one minute to thirty days)
 - PostgreSQL outbox and Redis Streams dispatch
