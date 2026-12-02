@@ -157,9 +157,9 @@ func createJobHandler(db *pgxpool.Pool) http.HandlerFunc {
 
 		job, err := scanJob(db.QueryRow(ctx, `
 			INSERT INTO jobs (
-				name, description, schedule_type, interval_seconds, payload, run_at, max_attempts
+				name, description, schedule_type, interval_seconds, payload, run_at, max_attempts, owner_id
 			)
-			VALUES ($1, NULLIF($2, ''), $3, $4, $5::jsonb, COALESCE($6::timestamptz, NOW()), $7)
+			VALUES ($1, NULLIF($2, ''), $3, $4, $5::jsonb, COALESCE($6::timestamptz, NOW()), $7, $8::uuid)
 			RETURNING `+jobSelectColumns+`
 		`,
 			request.Name,
@@ -169,6 +169,7 @@ func createJobHandler(db *pgxpool.Pool) http.HandlerFunc {
 			string(request.Payload),
 			request.RunAt,
 			request.MaxAttempts,
+			currentUser(r).ID,
 		))
 		if err != nil {
 			log.Printf("Failed to create job: %v", err)
@@ -197,8 +198,9 @@ func listJobsHandler(db *pgxpool.Pool) http.HandlerFunc {
 
 		rows, err := db.Query(ctx, `
 			SELECT `+jobSelectColumns+` FROM jobs
+			WHERE $1 = 'admin' OR owner_id = $2::uuid
 			ORDER BY created_at DESC
-		`)
+		`, currentUser(r).Role, currentUser(r).ID)
 		if err != nil {
 			log.Printf("Failed to retrieve jobs: %v", err)
 			http.Error(w, "Failed to retrieve jobs", http.StatusInternalServerError)
@@ -246,7 +248,7 @@ func getJobHandler(db *pgxpool.Pool) http.HandlerFunc {
 		defer cancel()
 
 		job, err := scanJob(db.QueryRow(ctx,
-			`SELECT `+jobSelectColumns+` FROM jobs WHERE id::text = $1`, r.PathValue("id"),
+			`SELECT `+jobSelectColumns+` FROM jobs WHERE id::text = $1 AND ($2 = 'admin' OR owner_id = $3::uuid)`, r.PathValue("id"), currentUser(r).Role, currentUser(r).ID,
 		))
 		if err == pgx.ErrNoRows {
 			http.Error(w, "Job not found", http.StatusNotFound)
@@ -338,8 +340,8 @@ func updateJobHandler(db *pgxpool.Pool) http.HandlerFunc {
 		var currentAttempts, currentMaxAttempts int
 		err = tx.QueryRow(ctx, `
 			SELECT status, schedule_type, interval_seconds, attempts, max_attempts
-			FROM jobs WHERE id::text = $1 FOR UPDATE
-		`, r.PathValue("id")).Scan(&currentStatus, &currentScheduleType, &currentInterval, &currentAttempts, &currentMaxAttempts)
+			FROM jobs WHERE id::text = $1 AND ($2 = 'admin' OR owner_id = $3::uuid) FOR UPDATE
+		`, r.PathValue("id"), currentUser(r).Role, currentUser(r).ID).Scan(&currentStatus, &currentScheduleType, &currentInterval, &currentAttempts, &currentMaxAttempts)
 		if err == pgx.ErrNoRows {
 			http.Error(w, "Job not found", http.StatusNotFound)
 			return
@@ -404,10 +406,10 @@ func updateJobHandler(db *pgxpool.Pool) http.HandlerFunc {
 			    lease_expires_at = CASE WHEN $9 THEN NULL ELSE lease_expires_at END,
 			    last_error = CASE WHEN $9 THEN NULL ELSE last_error END,
 			    updated_at = CURRENT_TIMESTAMP
-			WHERE id::text = $1
+			WHERE id::text = $1 AND ($10 = 'admin' OR owner_id = $11::uuid)
 			RETURNING `+jobSelectColumns,
 			r.PathValue("id"), name, description, scheduleType, interval, payload,
-			request.RunAt, maxAttempts, reschedule,
+			request.RunAt, maxAttempts, reschedule, currentUser(r).Role, currentUser(r).ID,
 		))
 		if err != nil {
 			log.Printf("Failed to update job: %v", err)
@@ -438,7 +440,7 @@ func deleteJobHandler(db *pgxpool.Pool) http.HandlerFunc {
 
 		var status string
 		err = tx.QueryRow(ctx,
-			`SELECT status FROM jobs WHERE id::text = $1 FOR UPDATE`, r.PathValue("id"),
+			`SELECT status FROM jobs WHERE id::text = $1 AND ($2 = 'admin' OR owner_id = $3::uuid) FOR UPDATE`, r.PathValue("id"), currentUser(r).Role, currentUser(r).ID,
 		).Scan(&status)
 		if err == pgx.ErrNoRows {
 			http.Error(w, "Job not found", http.StatusNotFound)
@@ -453,7 +455,7 @@ func deleteJobHandler(db *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, "A queued or running job cannot be deleted", http.StatusConflict)
 			return
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM jobs WHERE id::text = $1`, r.PathValue("id")); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM jobs WHERE id::text = $1 AND ($2 = 'admin' OR owner_id = $3::uuid)`, r.PathValue("id"), currentUser(r).Role, currentUser(r).ID); err != nil {
 			log.Printf("Failed to delete job: %v", err)
 			http.Error(w, "Failed to delete job", http.StatusInternalServerError)
 			return
@@ -473,13 +475,13 @@ func listJobRunsHandler(db *pgxpool.Pool) http.HandlerFunc {
 		defer cancel()
 
 		rows, err := db.Query(ctx, `
-			SELECT id::text, job_id::text, scheduled_for, attempt, status,
-			       started_at, finished_at, output, error
-			FROM job_runs
-			WHERE job_id::text = $1
-			ORDER BY started_at DESC
+			SELECT r.id::text, r.job_id::text, r.scheduled_for, r.attempt, r.status,
+			       r.started_at, r.finished_at, r.output, r.error
+			FROM job_runs r JOIN jobs j ON j.id = r.job_id
+			WHERE r.job_id::text = $1 AND ($2 = 'admin' OR j.owner_id = $3::uuid)
+			ORDER BY r.started_at DESC
 			LIMIT 100
-		`, r.PathValue("id"))
+		`, r.PathValue("id"), currentUser(r).Role, currentUser(r).ID)
 		if err != nil {
 			log.Printf("Failed to retrieve job history: %v", err)
 			http.Error(w, "Failed to retrieve job history", http.StatusInternalServerError)
@@ -507,7 +509,7 @@ func listJobRunsHandler(db *pgxpool.Pool) http.HandlerFunc {
 		}
 		if len(runs) == 0 {
 			var exists bool
-			if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE id::text = $1)`, r.PathValue("id")).Scan(&exists); err != nil {
+			if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE id::text = $1 AND ($2 = 'admin' OR owner_id = $3::uuid))`, r.PathValue("id"), currentUser(r).Role, currentUser(r).ID).Scan(&exists); err != nil {
 				http.Error(w, "Failed to retrieve job history", http.StatusInternalServerError)
 				return
 			}

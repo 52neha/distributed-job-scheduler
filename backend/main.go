@@ -47,8 +47,9 @@ func corsMiddleware(next http.Handler) http.Handler {
 		if r.Header.Get("Origin") == "http://localhost:5173" {
 			w.Header().Set("Access-Control-Allow-Origin", "http://localhost:5173")
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
 		}
 
 		if r.Method == http.MethodOptions {
@@ -106,15 +107,20 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", healthHandler)
-	mux.HandleFunc("GET /api/v1/workers", listWorkersHandler(db))
-	mux.HandleFunc("POST /api/v1/jobs", createJobHandler(db))
-	mux.HandleFunc("GET /api/v1/jobs", listJobsHandler(db))
-	mux.HandleFunc("GET /api/v1/jobs/{id}", getJobHandler(db))
-	mux.HandleFunc("PATCH /api/v1/jobs/{id}", updateJobHandler(db))
-	mux.HandleFunc("DELETE /api/v1/jobs/{id}", deleteJobHandler(db))
-	mux.HandleFunc("GET /api/v1/jobs/{id}/runs", listJobRunsHandler(db))
-	mux.HandleFunc("GET /api/v1/jobs/{id}/dependencies", getDependenciesHandler(db))
-	mux.HandleFunc("PUT /api/v1/jobs/{id}/dependencies", replaceDependenciesHandler(db))
+	mux.HandleFunc("POST /api/auth/register", registerHandler(db))
+	mux.HandleFunc("POST /api/auth/login", loginHandler(db))
+	mux.HandleFunc("POST /api/auth/logout", logoutHandler(db))
+	mux.Handle("GET /api/auth/me", authMiddleware(db, http.HandlerFunc(meHandler)))
+	protect := func(handler http.HandlerFunc) http.Handler { return authMiddleware(db, handler) }
+	mux.Handle("GET /api/v1/workers", authMiddleware(db, requireRole("admin", http.HandlerFunc(listWorkersHandler(db)))))
+	mux.Handle("POST /api/v1/jobs", protect(createJobHandler(db)))
+	mux.Handle("GET /api/v1/jobs", protect(listJobsHandler(db)))
+	mux.Handle("GET /api/v1/jobs/{id}", protect(getJobHandler(db)))
+	mux.Handle("PATCH /api/v1/jobs/{id}", protect(updateJobHandler(db)))
+	mux.Handle("DELETE /api/v1/jobs/{id}", protect(deleteJobHandler(db)))
+	mux.Handle("GET /api/v1/jobs/{id}/runs", protect(listJobRunsHandler(db)))
+	mux.Handle("GET /api/v1/jobs/{id}/dependencies", protect(getDependenciesHandler(db)))
+	mux.Handle("PUT /api/v1/jobs/{id}/dependencies", protect(replaceDependenciesHandler(db)))
 
 	server := &http.Server{
 		Addr:    ":8080",

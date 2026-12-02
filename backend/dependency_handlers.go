@@ -22,6 +22,16 @@ func getDependenciesHandler(db *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
+		user := currentUser(r)
+		var accessible bool
+		if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE id::text = $1 AND ($2 = 'admin' OR owner_id = $3::uuid))`, r.PathValue("id"), user.Role, user.ID).Scan(&accessible); err != nil {
+			http.Error(w, "Could not load job dependencies", http.StatusInternalServerError)
+			return
+		}
+		if !accessible {
+			http.Error(w, "Job not found", http.StatusNotFound)
+			return
+		}
 		rows, err := db.Query(ctx, `SELECT depends_on_job_id::text FROM job_dependencies WHERE job_id::text = $1 ORDER BY depends_on_job_id`, r.PathValue("id"))
 		if err != nil {
 			http.Error(w, "Could not load job dependencies", http.StatusInternalServerError)
@@ -79,6 +89,7 @@ func replaceDependenciesHandler(db *pgxpool.Pool) http.HandlerFunc {
 
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
+		user := currentUser(r)
 		tx, err := db.Begin(ctx)
 		if err != nil {
 			http.Error(w, "Could not update job dependencies", http.StatusInternalServerError)
@@ -90,7 +101,7 @@ func replaceDependenciesHandler(db *pgxpool.Pool) http.HandlerFunc {
 			return
 		}
 		var childStatus, childSchedule string
-		err = tx.QueryRow(ctx, `SELECT status, schedule_type FROM jobs WHERE id::text = $1 FOR UPDATE`, childID).Scan(&childStatus, &childSchedule)
+		err = tx.QueryRow(ctx, `SELECT status, schedule_type FROM jobs WHERE id::text = $1 AND ($2 = 'admin' OR owner_id = $3::uuid) FOR UPDATE`, childID, user.Role, user.ID).Scan(&childStatus, &childSchedule)
 		if err == pgx.ErrNoRows {
 			http.Error(w, "Job not found", http.StatusNotFound)
 			return
@@ -105,7 +116,7 @@ func replaceDependenciesHandler(db *pgxpool.Pool) http.HandlerFunc {
 		}
 		for _, id := range request.DependsOnJobIDs {
 			var parentSchedule string
-			err := tx.QueryRow(ctx, `SELECT schedule_type FROM jobs WHERE id::text = $1`, id).Scan(&parentSchedule)
+			err := tx.QueryRow(ctx, `SELECT schedule_type FROM jobs WHERE id::text = $1 AND ($2 = 'admin' OR owner_id = $3::uuid)`, id, user.Role, user.ID).Scan(&parentSchedule)
 			if err == pgx.ErrNoRows {
 				http.Error(w, "A prerequisite job was not found", http.StatusBadRequest)
 				return
