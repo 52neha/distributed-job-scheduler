@@ -72,7 +72,7 @@ func main() {
 	if redisAddr == "" {
 		redisAddr = "localhost:6379"
 	}
-	queue := redis.NewClient(&redis.Options{Addr: redisAddr})
+	queue := redis.NewClient(&redis.Options{Addr: redisAddr, Password: os.Getenv("REDIS_PASSWORD")})
 	defer queue.Close()
 	redisCtx, redisCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := queue.Ping(redisCtx).Err(); err != nil {
