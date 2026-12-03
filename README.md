@@ -112,7 +112,33 @@ npm install
 npm run dev
 ```
 
+## Run the Production Stack with Docker
+
+Copy the environment template and replace both placeholder passwords with
+long random values. The PostgreSQL password must match in `POSTGRES_PASSWORD`
+and `DATABASE_URL`; use URL-safe characters such as hexadecimal digits.
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+Open http://localhost:8081. The frontend container serves the built React app
+and proxies API requests to the Go service. PostgreSQL and Redis are not
+published on host ports. The API applies database migrations at startup, and
+Compose waits for PostgreSQL and Redis health checks before starting it.
+Persistent data is stored in named Docker volumes. Stop the stack with:
+
+```powershell
+docker compose -f docker-compose.prod.yml down
+```
+
+The Compose stack serves HTTP by default for local verification. For a public
+HTTPS deployment, put a TLS reverse proxy in front of the frontend and set
+`COOKIE_SECURE=true` in `.env` before starting the stack. Back up the named
+PostgreSQL and Redis volumes before upgrading or moving hosts.
+
 ## Roadmap
 
-- Authentication and role-based access
-- Deployment and GitHub documentation
+- GitHub Actions build workflow and production hosting guide
