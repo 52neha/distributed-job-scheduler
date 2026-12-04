@@ -139,6 +139,13 @@ HTTPS deployment, put a TLS reverse proxy in front of the frontend and set
 `COOKIE_SECURE=true` in `.env` before starting the stack. Back up the named
 PostgreSQL and Redis volumes before upgrading or moving hosts.
 
+## Continuous Integration
+
+GitHub Actions runs on pushes and pull requests targeting `main`, and can also
+be started manually from the Actions tab. The workflow builds the Go API,
+installs the frontend from its lockfile and builds it, then builds both
+production Docker images. It does not publish images or deploy the application.
+
 ## Roadmap
 
-- GitHub Actions build workflow and production hosting guide
+- Deploy the production Compose stack to a public HTTPS host
